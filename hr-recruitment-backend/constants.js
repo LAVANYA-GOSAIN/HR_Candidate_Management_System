@@ -1,0 +1,29 @@
+// User Roles
+const USER_ROLES = {
+  HR: 'HR',
+  INTERVIEWER: 'INTERVIEWER',
+  CANDIDATE: 'CANDIDATE',
+};
+
+// Candidate Status
+const CANDIDATE_STATUS = {
+  DRAFT: 'DRAFT',
+  SUBMITTED: 'SUBMITTED',
+  INTERVIEW_PENDING: 'INTERVIEW_PENDING',
+  SELECTED: 'SELECTED',
+  REJECTED: 'REJECTED',
+  HIRED: 'HIRED',
+  ARCHIVED: 'ARCHIVED',
+};
+
+// Candidate Invitation Status
+const INVITATION_STATUS = {
+  PENDING: 'PENDING',
+  USED: 'USED',
+};
+
+module.exports = {
+  USER_ROLES,
+  CANDIDATE_STATUS,
+  INVITATION_STATUS,
+};
