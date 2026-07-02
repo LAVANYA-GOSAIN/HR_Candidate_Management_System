@@ -914,6 +914,8 @@ app.get('/api/candidate/documents', requireAuth, async (req, res) => {
         file_name: doc.file_name,
         uploaded_at: doc.uploaded_at,
         ai_status: doc.ai_status,
+        verification_status: doc.verification_status || 'PENDING',
+        validation_result: doc.validation_result,
         download_url: signedData?.signedUrl || null
       };
     }));
@@ -1049,6 +1051,131 @@ app.delete('/api/candidate/resume/:documentId', requireAuth, async (req, res) =>
   } catch (err) {
     console.error("Delete resume route exception:", err);
     return res.status(500).json({ error: 'Server exception encountered during resume deletion.' });
+  }
+});
+
+// DELETE /api/candidate/document/:documentId
+// Delete candidate non-resume document from storage and database
+app.delete('/api/candidate/document/:documentId', requireAuth, async (req, res) => {
+  const { documentId } = req.params;
+
+  try {
+    // 1. Retrieve document metadata from db
+    const { data: doc, error: dbError } = await supabase
+      .from('candidate_documents')
+      .select('*')
+      .eq('id', documentId)
+      .maybeSingle();
+
+    if (dbError || !doc) {
+      return res.status(404).json({ error: 'Document not found.' });
+    }
+
+    // 2. Keep Resume Protected: Resume management must use the dedicated Resume module only
+    if (doc.document_type === 'RESUME') {
+      return res.status(400).json({ error: 'Resume documents must be managed via the dedicated Resume module only.' });
+    }
+
+    // 3. Auth check (only owner or HR can delete)
+    if (req.profile.role !== USER_ROLES.HR) {
+      const { data: candidate } = await supabase
+        .from('candidates')
+        .select('id')
+        .eq('candidate_user_id', req.profile.id)
+        .maybeSingle();
+
+      if (!candidate || candidate.id !== doc.candidate_id) {
+        return res.status(403).json({ error: 'Forbidden: You do not have permission to delete this document.' });
+      }
+    }
+
+    // 4. Delete from Supabase Storage
+    const { error: storageError } = await supabase.storage
+      .from('candidate-documents')
+      .remove([doc.file_url]);
+
+    if (storageError) {
+      console.error("Error removing file from storage:", storageError);
+    }
+
+    // 5. Delete DB record
+    const { error: deleteError } = await supabase
+      .from('candidate_documents')
+      .delete()
+      .eq('id', documentId);
+
+    if (deleteError) {
+      console.error("Error deleting DB record:", deleteError);
+      return res.status(500).json({ error: `Failed to delete database record: ${deleteError.message}` });
+    }
+
+    return res.json({ success: true, message: 'Document deleted successfully.' });
+  } catch (err) {
+    console.error("Delete document route exception:", err);
+    return res.status(500).json({ error: 'Server exception encountered during document deletion.' });
+  }
+});
+
+// POST /api/candidate/document/:documentId/verify
+// Update document verification status (HR only)
+app.post('/api/candidate/document/:documentId/verify', requireAuth, async (req, res) => {
+  const { documentId } = req.params;
+  const { status, reason } = req.body;
+
+  try {
+    // 1. Auth check: only HR can verify documents
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can verify documents.' });
+    }
+
+    if (!['VERIFIED', 'REJECTED', 'PENDING'].includes(status)) {
+      return res.status(400).json({ error: 'Invalid verification status.' });
+    }
+
+    if (status === 'REJECTED' && (!reason || !reason.trim())) {
+      return res.status(400).json({ error: 'Rejection reason is required.' });
+    }
+
+    // 2. Fetch document metadata
+    const { data: doc, error: dbError } = await supabase
+      .from('candidate_documents')
+      .select('*')
+      .eq('id', documentId)
+      .maybeSingle();
+
+    if (dbError || !doc) {
+      return res.status(404).json({ error: 'Document not found.' });
+    }
+
+    // 3. Keep Resume Protected: Resume APIs must not be modified
+    if (doc.document_type === 'RESUME') {
+      return res.status(400).json({ error: 'Resume documents cannot be verified via this endpoint.' });
+    }
+
+    // 4. Prepare updates
+    const updatePayload = {
+      verification_status: status,
+      validation_result: status === 'REJECTED' ? { reason: reason.trim() } : { reason: null }
+    };
+
+    // 5. Update database record
+    const { data: updatedDoc, error: updateError } = await supabase
+      .from('candidate_documents')
+      .update(updatePayload)
+      .eq('id', documentId)
+      .select()
+      .maybeSingle();
+
+    if (updateError || !updatedDoc) {
+      console.error("Error updating document status in DB:", updateError);
+      return res.status(500).json({ error: 'Failed to update document verification status.' });
+    }
+
+    return res.json({ success: true, document: updatedDoc });
+
+  } catch (err) {
+    console.error("Document verification exception:", err);
+    return res.status(500).json({ error: 'Server exception encountered during document verification.' });
   }
 });
 

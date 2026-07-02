@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { X, User, Mail, Phone, Briefcase, Calendar, Info, FileText, Download, Loader2, AlertCircle } from 'lucide-react'
+import { X, User, Mail, Phone, Briefcase, Calendar, Info, FileText, Download, Loader2, AlertCircle, Eye } from 'lucide-react'
 import { supabase } from '../lib/supabase'
 import { CANDIDATE_STATUS_STYLES } from '../constants/status'
 
@@ -11,11 +11,24 @@ interface CandidateDetailsModalProps {
 export function CandidateDetailsModal({ candidate, onClose }: CandidateDetailsModalProps) {
 
   const [resume, setResume] = useState<any | null>(null)
+  const [docs, setDocs] = useState<any[]>([])
   const [loadingDocs, setLoadingDocs] = useState(false)
   const [errorDocs, setErrorDocs] = useState<string | null>(null)
 
+  const documentNames: Record<string, string> = {
+    PROFILE_PHOTO: 'Profile Photo',
+    PASSPORT: 'Passport',
+    PAN_CARD: 'PAN Card',
+    OTHER_ID_PROOF: 'Other ID Proof',
+    ACADEMIC_TRANSCRIPT: 'Academic Transcript',
+    CERTIFICATE: 'Certificates',
+    INTERNSHIP_CERTIFICATE: 'Internship Certificate',
+    TRAINING_CERTIFICATE: 'Training Certificate',
+    OTHER: 'Other Documents'
+  }
+
   useEffect(() => {
-    const fetchDocs = async () => {
+    const fetchDocsAndResume = async () => {
       setLoadingDocs(true)
       setErrorDocs(null)
       try {
@@ -27,29 +40,104 @@ export function CandidateDetailsModal({ candidate, onClose }: CandidateDetailsMo
         }
 
         const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
-        const res = await fetch(`${backendUrl}/api/candidate/resume?candidateId=${candidate.id}`, {
+
+        // 1. Fetch resume
+        const resumeRes = await fetch(`${backendUrl}/api/candidate/resume?candidateId=${candidate.id}`, {
           headers: {
             'Authorization': `Bearer ${token}`
           }
         })
-        const data = await res.json()
-        if (res.ok) {
-          setResume(data)
+        const resumeData = await resumeRes.json()
+        if (resumeRes.ok) {
+          setResume(resumeData)
         } else {
-          setErrorDocs(data?.error || 'Failed to retrieve resume details.')
+          setResume(null)
         }
+
+        // 2. Fetch other onboarding documents
+        const docsRes = await fetch(`${backendUrl}/api/candidate/documents?candidateId=${candidate.id}`, {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        })
+        const docsData = await docsRes.json()
+        if (docsRes.ok && docsData.success) {
+          setDocs(docsData.documents || [])
+        } else {
+          setErrorDocs(docsData?.error || 'Failed to retrieve onboarding documents.')
+        }
+
       } catch (err: any) {
-        console.error('Error fetching resume:', err)
-        setErrorDocs('Failed to fetch resume from server.')
+        console.error('Error fetching documents:', err)
+        setErrorDocs('Failed to fetch candidate documents from server.')
       } finally {
         setLoadingDocs(false)
       }
     }
 
     if (candidate?.id) {
-      fetchDocs()
+      fetchDocsAndResume()
     }
   }, [candidate.id])
+
+  const handleVerifyDocument = async (docId: string, newStatus: 'VERIFIED' | 'REJECTED') => {
+    let reason = '';
+    if (newStatus === 'REJECTED') {
+      const enteredReason = window.prompt("Enter rejection reason:");
+      if (enteredReason === null) {
+        return; // Canceled
+      }
+      if (!enteredReason.trim()) {
+        alert("Rejection reason is required.");
+        return;
+      }
+      reason = enteredReason.trim();
+    }
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) {
+        alert('Authentication session not found.');
+        return
+      }
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/candidate/document/${docId}/verify`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          status: newStatus,
+          reason: reason
+        })
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to update document status.')
+      }
+
+      // Update local docs state
+      setDocs((prevDocs) =>
+        prevDocs.map((d) =>
+          d.id === docId
+            ? {
+                ...d,
+                verification_status: newStatus,
+                validation_result: newStatus === 'REJECTED' ? { reason } : { reason: null }
+              }
+            : d
+        )
+      )
+    } catch (err: any) {
+      console.error('Document verification error:', err)
+      alert(err.message || 'An error occurred during verification.')
+    }
+  }
 
   const handleDownload = () => {
     if (resume?.download_url) {
@@ -263,6 +351,176 @@ export function CandidateDetailsModal({ candidate, onClose }: CandidateDetailsMo
                     <Download size={14} />
                   </button>
                 </div>
+              </div>
+            )}
+          </div>
+
+          <div style={styles.section}>
+            <h3 style={styles.secTitle}>
+              <FileText size={16} style={{ color: '#a855f7' }} />
+              <span>Onboarding Documents</span>
+            </h3>
+            
+            {loadingDocs ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 0' }}>
+                <Loader2 size={16} className="spinner" style={{ color: '#7c3aed' }} />
+                <span style={{ fontSize: '0.9rem', color: '#64748b' }}>Loading onboarding documents...</span>
+              </div>
+            ) : errorDocs ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#ef4444', padding: '8px 0' }}>
+                <AlertCircle size={16} />
+                <span style={{ fontSize: '0.9rem' }}>{errorDocs}</span>
+              </div>
+            ) : docs.length === 0 ? (
+              <div style={{ fontSize: '0.9rem', color: '#64748b', fontStyle: 'italic', padding: '4px 0' }}>
+                No onboarding documents uploaded by this candidate.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%' }}>
+                {docs.map((doc) => {
+                  const docName = documentNames[doc.document_type] || doc.document_type;
+                  return (
+                    <div key={doc.id} style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '8px',
+                      padding: '12px 16px',
+                      backgroundColor: '#f8fafc',
+                      border: '1px solid #e2e8f0',
+                      borderRadius: '12px',
+                      fontSize: '0.9rem',
+                      textAlign: 'left'
+                    }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+                          <FileText size={16} style={{ color: '#7c3aed', flexShrink: 0 }} />
+                          <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                            <span style={{ fontWeight: 600, color: '#1e293b' }}>
+                              {docName}
+                            </span>
+                            <span style={{ fontSize: '0.75rem', color: '#64748b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                              {doc.file_name} • Uploaded: {new Date(doc.uploaded_at).toLocaleDateString()}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Status Badge */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          {(() => {
+                            const status = doc.verification_status?.toUpperCase() || 'PENDING';
+                            let badgeStyle = { color: '#d97706', backgroundColor: '#fffbeb', border: '1px solid rgba(217,119,6,0.2)' };
+                            if (status === 'VERIFIED') {
+                              badgeStyle = { color: '#10b981', backgroundColor: '#ecfdf5', border: '1px solid rgba(16,185,129,0.2)' };
+                            } else if (status === 'REJECTED') {
+                              badgeStyle = { color: '#ef4444', backgroundColor: '#fef2f2', border: '1px solid rgba(239,68,68,0.2)' };
+                            }
+                            return (
+                              <span style={{
+                                fontSize: '0.75rem',
+                                fontWeight: 600,
+                                padding: '2px 8px',
+                                borderRadius: '10px',
+                                ...badgeStyle
+                              }}>
+                                {status}
+                              </span>
+                            );
+                          })()}
+                        </div>
+                      </div>
+
+                      {doc.verification_status === 'REJECTED' && doc.validation_result?.reason && (
+                        <div style={{ fontSize: '0.8rem', color: '#ef4444', fontWeight: 500, paddingLeft: '24px' }}>
+                          Reason: {doc.validation_result.reason}
+                        </div>
+                      )}
+
+                      {/* HR Actions */}
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '4px', paddingLeft: '24px' }}>
+                        {doc.download_url ? (
+                          <a
+                            href={doc.download_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              padding: '4px 10px',
+                              border: '1px solid #cbd5e1',
+                              borderRadius: '6px',
+                              backgroundColor: '#ffffff',
+                              color: '#475569',
+                              fontSize: '0.8rem',
+                              fontWeight: 500,
+                              textDecoration: 'none',
+                              cursor: 'pointer'
+                            }}
+                            title="View/Open Document"
+                          >
+                            <Eye size={12} />
+                            <span>View</span>
+                          </a>
+                        ) : (
+                          <button style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '4px 10px',
+                            border: '1px solid #cbd5e1',
+                            borderRadius: '6px',
+                            backgroundColor: '#f1f5f9',
+                            color: '#94a3b8',
+                            fontSize: '0.8rem',
+                            fontWeight: 500,
+                            cursor: 'not-allowed'
+                          }} disabled>
+                            <Eye size={12} />
+                            <span>View</span>
+                          </button>
+                        )}
+
+                        <button
+                          onClick={() => handleVerifyDocument(doc.id, 'VERIFIED')}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '4px 10px',
+                            border: '1px solid #10b981',
+                            borderRadius: '6px',
+                            backgroundColor: '#ffffff',
+                            color: '#10b981',
+                            fontSize: '0.8rem',
+                            fontWeight: 500,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Verify
+                        </button>
+
+                        <button
+                          onClick={() => handleVerifyDocument(doc.id, 'REJECTED')}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: '4px',
+                            padding: '4px 10px',
+                            border: '1px solid #ef4444',
+                            borderRadius: '6px',
+                            backgroundColor: '#ffffff',
+                            color: '#ef4444',
+                            fontSize: '0.8rem',
+                            fontWeight: 500,
+                            cursor: 'pointer'
+                          }}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>

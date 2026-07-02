@@ -16,7 +16,8 @@ import {
   Eye,
   CheckCircle2,
   ImageIcon,
-  Globe
+  Globe,
+  Trash2
 } from 'lucide-react'
 
 interface CandidateRecord {
@@ -34,6 +35,8 @@ interface UploadedDocDetails {
   file_name: string
   uploaded_at: string
   ai_status: string
+  verification_status: string
+  validation_result: any
   download_url: string | null
 }
 
@@ -51,6 +54,44 @@ export function CandidateDocuments() {
   const [uploadingType, setUploadingType] = useState<string | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
+
+  const fetchDocs = async () => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const docsResponse = await fetch(`${backendUrl}/api/candidate/documents`, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      })
+
+      const docsResult = await docsResponse.json()
+
+      if (docsResponse.ok && docsResult.success && docsResult.documents) {
+        const docsMap: Record<string, UploadedDocDetails> = {}
+        docsResult.documents.forEach((d: any) => {
+          docsMap[d.document_type] = {
+            id: d.id,
+            file_name: d.file_name,
+            uploaded_at: d.uploaded_at,
+            ai_status: d.ai_status || 'PENDING',
+            verification_status: d.verification_status || 'PENDING',
+            validation_result: d.validation_result,
+            download_url: d.download_url
+          }
+        })
+        setUploadedDocs(docsMap)
+      } else {
+        console.error('Failed to fetch documents via API:', docsResult.error)
+      }
+    } catch (err: any) {
+      console.error('Error fetching documents:', err)
+    }
+  }
 
   // Fetch candidate profile and uploaded documents on mount
   useEffect(() => {
@@ -82,29 +123,7 @@ export function CandidateDocuments() {
         setCandidate(candidateData)
 
         // Fetch candidate's active documents via backend API
-        const docsResponse = await fetch(`${backendUrl}/api/candidate/documents`, {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          }
-        })
-
-        const docsResult = await docsResponse.json()
-
-        if (docsResponse.ok && docsResult.success && docsResult.documents) {
-          const docsMap: Record<string, UploadedDocDetails> = {}
-          docsResult.documents.forEach((d: any) => {
-            docsMap[d.document_type] = {
-              id: d.id,
-              file_name: d.file_name,
-              uploaded_at: d.uploaded_at,
-              ai_status: d.ai_status || 'PENDING',
-              download_url: d.download_url
-            }
-          })
-          setUploadedDocs(docsMap)
-        } else {
-          console.error('Failed to fetch documents via API:', docsResult.error)
-        }
+        await fetchDocs()
       } catch (err: any) {
         console.error('Initialization error:', err)
         setFetchError(err.message || 'Failed to retrieve candidate information.')
@@ -124,6 +143,10 @@ export function CandidateDocuments() {
 
   // Trigger hidden file picker
   const triggerFileInput = (docType: string) => {
+    if (uploadedDocs[docType]) {
+      const proceed = window.confirm("Replacing this document will permanently remove the currently active document. Continue?");
+      if (!proceed) return;
+    }
     setCurrentUploadType(docType)
     setUploadError(null)
     setUploadSuccess(null)
@@ -186,17 +209,65 @@ export function CandidateDocuments() {
           file_name: data.document.file_name,
           uploaded_at: data.document.uploaded_at,
           ai_status: data.document.ai_status || 'PENDING',
+          verification_status: data.document.verification_status || 'PENDING',
+          validation_result: data.document.validation_result || null,
           download_url: data.document.download_url
         }
       }))
 
       setUploadSuccess(`Successfully uploaded ${file.name}!`)
+      await fetchDocs()
     } catch (err: any) {
       console.error('File upload error:', err)
       setUploadError(err.message || 'An error occurred during file upload.')
     } finally {
       setUploadingType(null)
       setCurrentUploadType(null)
+    }
+  }
+
+  const handleDelete = async (docId: string, docType: string) => {
+    if (!window.confirm("Are you sure you want to delete this document?")) {
+      return
+    }
+
+    setUploadError(null)
+    setUploadSuccess(null)
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+
+      if (!token) {
+        throw new Error('Your session has expired. Please log in again.')
+      }
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/candidate/document/${docId}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to delete document.')
+      }
+
+      // Remove the deleted document from the local state
+      setUploadedDocs((prev) => {
+        const next = { ...prev }
+        delete next[docType]
+        return next
+      })
+
+      setUploadSuccess('Document deleted successfully.')
+      await fetchDocs()
+    } catch (err: any) {
+      console.error('File deletion error:', err)
+      setUploadError(err.message || 'An error occurred during file deletion.')
     }
   }
 
@@ -413,17 +484,28 @@ export function CandidateDocuments() {
                         <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
                           <span style={styles.docName}>{doc.name}</span>
                           {uploaded ? (
-                            <div style={styles.docMetaRow}>
-                              <span style={{ fontWeight: 500 }}>
-                                Document Name: <span style={{ color: '#0f172a', fontWeight: 600 }}>{uploaded.file_name}</span>
-                              </span>
-                              <span style={styles.metaDivider}>•</span>
-                              {renderStatusBadge(uploaded.ai_status)}
+                            <div style={{ display: 'flex', flexDirection: 'column' }}>
+                              <div style={styles.docMetaRow}>
+                                <span style={{ fontWeight: 500 }}>
+                                  Filename: <span style={{ color: '#0f172a', fontWeight: 600 }}>{uploaded.file_name}</span>
+                                </span>
+                                <span style={styles.metaDivider}>•</span>
+                                <span style={{ fontWeight: 500 }}>
+                                  Upload Date: <span style={{ color: '#0f172a', fontWeight: 600 }}>{new Date(uploaded.uploaded_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}</span>
+                                </span>
+                                <span style={styles.metaDivider}>•</span>
+                                {renderStatusBadge(uploaded.verification_status)}
+                              </div>
+                              {uploaded.verification_status === 'REJECTED' && uploaded.validation_result?.reason && (
+                                <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#ef4444', fontWeight: 500 }}>
+                                  Rejection Reason: {uploaded.validation_result.reason}
+                                </div>
+                              )}
                             </div>
                           ) : (
                             <div style={styles.docStatusWrapper}>
                               <span style={styles.statusDot}></span>
-                              <span style={styles.statusLabel}>Not Uploaded</span>
+                              <span style={styles.statusLabel}>No document uploaded.</span>
                             </div>
                           )}
                         </div>
@@ -440,23 +522,31 @@ export function CandidateDocuments() {
                                 style={styles.viewBtnRow}
                                 title="View Document"
                               >
-                                <Eye size={14} />
-                                <span>View Document</span>
+                                <Eye size={18} />
                               </a>
                             ) : (
-                              <button style={styles.disabledBtn} disabled title="Loading download link">
-                                <Eye size={14} />
-                                <span>View Document</span>
+                              <button style={styles.disabledEyeBtn} disabled title="Loading download link">
+                                <Eye size={18} />
                               </button>
                             )}
                             <button
                               onClick={() => triggerFileInput(doc.key)}
                               disabled={uploadingType !== null}
                               style={styles.replaceBtnRow}
-                              title="Upload Document"
+                              title="Replace Document"
                             >
-                              <Upload size={14} />
-                              <span>{uploadingType === doc.key ? 'Uploading...' : 'Upload'}</span>
+                              {uploadingType === doc.key ? (
+                                <Loader2 size={18} className="spinner" style={{ color: '#94a3b8' }} />
+                              ) : (
+                                <Upload size={18} />
+                              )}
+                            </button>
+                            <button
+                              onClick={() => handleDelete(uploaded.id, doc.key)}
+                              style={styles.deleteBtnRow}
+                              title="Delete Document"
+                            >
+                              <Trash2 size={18} />
                             </button>
                           </>
                         ) : (
@@ -762,31 +852,31 @@ const styles = {
   viewBtnRow: {
     display: 'flex',
     alignItems: 'center',
-    gap: '6px',
-    padding: '8px 16px',
+    justifyContent: 'center',
+    width: '36px',
+    height: '36px',
     borderRadius: '8px',
     border: '1px solid #4F5BD5',
     backgroundColor: '#4F5BD5',
     color: '#ffffff',
-    fontSize: '0.85rem',
-    fontWeight: 600,
     cursor: 'pointer',
     textDecoration: 'none',
     transition: 'background-color 0.2s',
+    boxSizing: 'border-box' as const,
   },
   replaceBtnRow: {
     display: 'flex',
     alignItems: 'center',
-    gap: '6px',
-    padding: '8px 16px',
+    justifyContent: 'center',
+    width: '36px',
+    height: '36px',
     borderRadius: '8px',
     border: '1px solid #cbd5e1',
     backgroundColor: '#ffffff',
     color: '#475569',
-    fontSize: '0.85rem',
-    fontWeight: 600,
     cursor: 'pointer',
     transition: 'all 0.2s',
+    boxSizing: 'border-box' as const,
   },
   disabledBtn: {
     display: 'flex',
@@ -955,5 +1045,32 @@ const styles = {
     borderRadius: '50%',
     backgroundColor: '#d97706',
     display: 'inline-block'
+  },
+  disabledEyeBtn: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '36px',
+    height: '36px',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#f1f5f9',
+    color: '#94a3b8',
+    cursor: 'not-allowed',
+    boxSizing: 'border-box' as const,
+  },
+  deleteBtnRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '36px',
+    height: '36px',
+    borderRadius: '8px',
+    border: '1px solid #ef4444',
+    backgroundColor: '#ffffff',
+    color: '#ef4444',
+    cursor: 'pointer',
+    transition: 'all 0.2s',
+    boxSizing: 'border-box' as const,
   }
 }
