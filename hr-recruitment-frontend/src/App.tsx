@@ -8,7 +8,10 @@ import { HrDashboard } from './components/HrDashboard'
 import { InterviewerDashboard } from './components/InterviewerDashboard'
 import { CandidateDashboard } from './components/CandidateDashboard'
 import { CandidateProfile } from './components/CandidateProfile'
+import { CandidateDocuments } from './components/CandidateDocuments'
 import { CandidateRegisterPage } from './components/CandidateRegisterPage'
+import { ForgotPasswordPage } from './components/ForgotPasswordPage'
+import { ResetPasswordPage } from './components/ResetPasswordPage'
 import { Loader2 } from 'lucide-react'
 import { USER_ROLES } from './constants/status'
 import './App.css'
@@ -81,9 +84,10 @@ function App() {
   // Determine if a valid role is present
   const upperRole = role?.toUpperCase() || ''
   const hasValidRole = Object.values(USER_ROLES).includes(upperRole as any)
+  const isAuthRecoveryPath = window.location.pathname === '/forgot-password' || window.location.pathname === '/reset-password'
 
   // Fallback state if user is authenticated but does not have a valid role in profiles table
-  if (user && !hasValidRole) {
+  if (user && !hasValidRole && !isAuthRecoveryPath) {
     return (
       <div style={styles.loadingContainer}>
         <div style={styles.errorCard}>
@@ -125,6 +129,14 @@ function App() {
           path="/candidate/register"
           element={<CandidateRegisterPage />}
         />
+        <Route
+          path="/forgot-password"
+          element={<ForgotPasswordPage />}
+        />
+        <Route
+          path="/reset-password"
+          element={<ResetPasswordPage />}
+        />
 
         {/* Dashboard Routes: Protected strictly by role */}
         <Route
@@ -162,6 +174,16 @@ function App() {
           element={
             user && upperRole === USER_ROLES.CANDIDATE ? (
               <CandidateProfile />
+            ) : (
+              <Navigate to="/" replace />
+            )
+          }
+        />
+        <Route
+          path="/candidate/documents"
+          element={
+            user && upperRole === USER_ROLES.CANDIDATE ? (
+              <CandidateDocuments />
             ) : (
               <Navigate to="/" replace />
             )

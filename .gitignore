@@ -13,7 +13,8 @@ dist-ssr/
 *.local
 
 # Tests
-tests/
+hr-recruitment-backend/tests/
+hr-recruitment-frontend/tests/
 
 # Logs
 logs/

@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useForm } from 'react-hook-form'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { Loader2 } from 'lucide-react'
 import { useAuthStore } from '../store/useAuthStore'
@@ -122,7 +122,7 @@ export function LoginPage() {
                 <label htmlFor="password" style={styles.label}>
                   Password
                 </label>
-                <a href="#" style={styles.forgotLink}>Forgot your password?</a>
+                <Link to="/forgot-password" style={styles.forgotLink}>Forgot your password?</Link>
               </div>
               <input
                 id="password"
