@@ -7,14 +7,13 @@ import {
   LogOut,
   User,
   FileText,
-  GraduationCap,
-  Briefcase,
-  Camera,
   CheckCircle2,
   Clock,
   AlertCircle,
   LayoutDashboard,
-  Save
+  Save,
+  FileCheck,
+  GraduationCap
 } from 'lucide-react'
 
 interface CandidateRecord {
@@ -225,41 +224,37 @@ export function CandidateProfile() {
 
         <nav style={styles.navGroup}>
           <div 
-            onClick={() => navigate('/candidate/dashboard')} 
+            onClick={() => navigate('/candidate/dashboard', { state: { activeTab: 'dashboard' } })} 
             style={styles.navLink} 
             className="nav-link-hover"
+            title="Dashboard Overview"
           >
             <LayoutDashboard size={18} />
             <span>Dashboard</span>
           </div>
 
-          <div style={styles.navLinkActive}>
+          <div style={styles.navLinkActive} title="Complete Profile">
             <User size={18} />
             <span>Complete Profile</span>
           </div>
 
-          <div style={styles.navLinkDisabled} title="Upload Resume (Coming Soon)">
+          <div 
+            onClick={() => navigate('/candidate/dashboard', { state: { activeTab: 'documents' } })} 
+            style={styles.navLink} 
+            className="nav-link-hover"
+            title="Resume"
+          >
             <FileText size={18} />
-            <span>Upload Resume</span>
-            <span style={styles.comingSoonTag}>Soon</span>
+            <span>Resume</span>
           </div>
-
-          <div style={styles.navLinkDisabled} title="Education (Coming Soon)">
-            <GraduationCap size={18} />
-            <span>Education</span>
-            <span style={styles.comingSoonTag}>Soon</span>
-          </div>
-
-          <div style={styles.navLinkDisabled} title="Experience (Coming Soon)">
-            <Briefcase size={18} />
-            <span>Experience</span>
-            <span style={styles.comingSoonTag}>Soon</span>
-          </div>
-
-          <div style={styles.navLinkDisabled} title="Profile Photo (Coming Soon)">
-            <Camera size={18} />
-            <span>Profile Photo</span>
-            <span style={styles.comingSoonTag}>Soon</span>
+          <div
+            onClick={() => navigate('/candidate/documents')}
+            style={styles.navLink}
+            className="nav-link-hover"
+            title="Documents & Verification"
+          >
+            <FileCheck size={18} />
+            <span>Documents & Verification</span>
           </div>
 
           <div style={styles.navLinkDisabled} title="Application Status (Coming Soon)">
@@ -268,11 +263,6 @@ export function CandidateProfile() {
             <span style={styles.comingSoonTag}>Soon</span>
           </div>
         </nav>
-
-        <button onClick={handleLogout} style={styles.logoutBtnSidebar}>
-          <LogOut size={16} />
-          <span>Sign Out</span>
-        </button>
       </aside>
 
       {/* Right Content Panel */}
@@ -282,6 +272,10 @@ export function CandidateProfile() {
             <h2 style={styles.welcomeText}>Update Your Profile</h2>
             <p style={styles.headerSubtitle}>Please complete all the required fields below to verify and update your candidate information.</p>
           </div>
+          <button onClick={handleLogout} style={styles.logoutBtnHeader}>
+            <LogOut size={16} />
+            <span>Sign Out</span>
+          </button>
         </header>
 
         {successMessage && (
@@ -525,13 +519,15 @@ function Loader2({ size, className, style }: { size: number; className?: string;
 const styles = {
   container: {
     display: 'flex',
-    minHeight: '100vh',
+    height: '100vh',
+    overflow: 'hidden',
     backgroundColor: '#f8fafc',
     color: '#0f172a',
     fontFamily: "'Inter', sans-serif",
   },
   sidebar: {
     width: '280px',
+    height: '100vh',
     borderRight: '1px solid #e2e8f0',
     backgroundColor: '#ffffff',
     padding: '2.5rem 1.5rem',
@@ -628,21 +624,20 @@ const styles = {
     padding: '2px 6px',
     borderRadius: '8px',
   },
-  logoutBtnSidebar: {
+  logoutBtnHeader: {
     display: 'flex',
     alignItems: 'center',
     justifyContent: 'center',
     gap: '0.5rem',
     backgroundColor: '#ffffff',
     border: '1px solid #cbd5e1',
-    color: '#475569',
-    padding: '0.75rem',
-    borderRadius: '10px',
+    color: '#ef4444',
+    padding: '0.6rem 1.2rem',
+    borderRadius: '8px',
     cursor: 'pointer',
     fontWeight: 600,
-    fontSize: '0.9rem',
+    fontSize: '0.85rem',
     transition: 'all 0.2s',
-    width: '100%',
   },
   main: {
     flexGrow: 1,

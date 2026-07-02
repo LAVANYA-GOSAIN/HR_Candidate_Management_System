@@ -1,21 +1,33 @@
 import { useEffect, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuthStore } from '../store/useAuthStore'
 import {
   LogOut,
   User,
   FileText,
-  GraduationCap,
-  Briefcase,
-  Camera,
   CheckCircle2,
   Clock,
   AlertCircle,
   HelpCircle,
-  LayoutDashboard
+  LayoutDashboard,
+  Upload,
+  Download,
+  Trash2,
+  FileDown,
+  Eye,
+  X,
+  FileCheck
 } from 'lucide-react'
 import { CANDIDATE_STATUS_STYLES } from '../constants/status'
+
+const SAMPLE_SKILLS = [
+  'JavaScript', 'TypeScript', 'React', 'Node.js', 'Python', 'Java', 'C++', 'C#',
+  'SQL', 'PostgreSQL', 'MongoDB', 'Docker', 'Kubernetes', 'AWS', 'Git',
+  'HTML5', 'CSS3', 'TailwindCSS', 'Redux', 'Express.js', 'Next.js',
+  'Project Management', 'Agile Methodologies', 'Scrum', 'System Design',
+  'Data Structures', 'Algorithms', 'Machine Learning', 'Data Analysis'
+]
 
 interface CandidateRecord {
   id: string
@@ -34,12 +46,110 @@ interface CandidateRecord {
 
 export function CandidateDashboard() {
   const navigate = useNavigate()
+  const location = useLocation()
   const user = useAuthStore((state) => state.user)
   const clearAuth = useAuthStore((state) => state.clearAuth)
 
   const [loading, setLoading] = useState(true)
   const [candidate, setCandidate] = useState<CandidateRecord | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'documents'>('dashboard')
+  const [resume, setResume] = useState<any | null>(null)
+  const [loadingDocs, setLoadingDocs] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
+  const [selectedFile, setSelectedFile] = useState<File | null>(null)
+
+  // Resume Mode Switch ('upload' or 'builder')
+  const [resumeMode, setResumeMode] = useState<'upload' | 'builder'>('upload')
+  const [showPreview, setShowPreview] = useState(false)
+  const [activeBuilderSection, setActiveBuilderSection] = useState('personal')
+
+  // Personal Info Form State
+  const [builderPersonalInfo, setBuilderPersonalInfo] = useState({
+    first_name: '',
+    middle_name: '',
+    last_name: '',
+    email: '',
+    phone: '',
+    address: ''
+  })
+
+  // Professional Summary Form State
+  const [builderSummary, setBuilderSummary] = useState('')
+
+  // Skills Form State
+  const [builderSkills, setBuilderSkills] = useState<string[]>([])
+  const [skillInput, setSkillInput] = useState('')
+
+  // Projects Form State
+  const [builderProjects, setBuilderProjects] = useState<any[]>([])
+  const [projTitle, setProjTitle] = useState('')
+  const [projDesc, setProjDesc] = useState('')
+  const [projTech, setProjTech] = useState('')
+  const [projDuration, setProjDuration] = useState('')
+  const [editingProjIndex, setEditingProjIndex] = useState<number | null>(null)
+
+  // Education Form State
+  const [builderEducation, setBuilderEducation] = useState<any[]>([])
+  const [eduQual, setEduQual] = useState('')
+  const [eduSchool, setEduSchool] = useState('')
+  const [eduUniv, setEduUniv] = useState('')
+  const [eduYear, setEduYear] = useState('')
+  const [eduPct, setEduPct] = useState('')
+  const [editingEduId, setEditingEduId] = useState<string | null>(null)
+
+  // Experience Form State
+  const [builderExperience, setBuilderExperience] = useState<any[]>([])
+  const [expCompany, setExpCompany] = useState('')
+  const [expRole, setExpRole] = useState('')
+  const [expStart, setExpStart] = useState('')
+  const [expEnd, setExpEnd] = useState('')
+  const [expCurrent, setExpCurrent] = useState(false)
+  const [expResp, setExpResp] = useState('')
+  const [editingExpId, setEditingExpId] = useState<string | null>(null)
+
+  const [savingBuilder, setSavingBuilder] = useState(false)
+  const [generatingPdf, setGeneratingPdf] = useState(false)
+
+  // Listen to route transition state for tab changes (e.g. from Profile page)
+  useEffect(() => {
+    if (location.state?.activeTab) {
+      setActiveTab(location.state.activeTab)
+    }
+  }, [location.state])
+
+  // Intersection Observer for Resume Builder Scroll Spy
+  useEffect(() => {
+    if (activeTab !== 'documents' || resumeMode !== 'builder') return
+
+    const sections = ['personal', 'summary', 'skills', 'projects', 'education', 'experience']
+    const observerOptions = {
+      root: null,
+      rootMargin: '-20% 0px -65% 0px',
+      threshold: 0
+    }
+
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
+        if (entry.isIntersecting) {
+          const sectionId = entry.target.id.replace('builder-section-', '')
+          setActiveBuilderSection(sectionId)
+        }
+      })
+    }, observerOptions)
+
+    sections.forEach((sec) => {
+      const el = document.getElementById(`builder-section-${sec}`)
+      if (el) observer.observe(el)
+    })
+
+    return () => {
+      observer.disconnect()
+    }
+  }, [activeTab, resumeMode])
 
   // Fetch candidate details on mount
   useEffect(() => {
@@ -80,9 +190,536 @@ export function CandidateDashboard() {
   }, [])
 
   const handleLogout = async () => {
+    if (candidate && resumeMode === 'builder') {
+      try {
+        const { data: { session } } = await supabase.auth.getSession()
+        const token = session?.access_token
+        if (token) {
+          const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+          await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Authorization': `Bearer ${token}`
+            },
+            body: JSON.stringify({
+              personalInfo: builderPersonalInfo,
+              education: builderEducation,
+              experience: builderExperience
+            })
+          })
+        }
+      } catch (err) {
+        console.error('Error auto-saving on logout:', err)
+      }
+    }
     await supabase.auth.signOut()
     clearAuth()
     navigate('/')
+  }
+
+  const fetchResume = async () => {
+    if (!candidate) return
+    setLoadingDocs(true)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/candidate/resume`, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      })
+      const data = await response.json()
+      if (response.ok) {
+        setResume(data)
+      } else {
+        console.error('Failed to fetch resume:', data?.error)
+      }
+    } catch (err) {
+      console.error('Error fetching resume:', err)
+    } finally {
+      setLoadingDocs(false)
+    }
+  }
+
+  useEffect(() => {
+    if (candidate) {
+      fetchResume()
+      fetchBuilderData()
+    }
+  }, [candidate])
+
+  // Load draft from localStorage on candidate load (only for client-only draft fields)
+  useEffect(() => {
+    if (candidate) {
+      const savedDraft = localStorage.getItem(`resume_builder_draft_${candidate.id}`)
+      if (savedDraft) {
+        try {
+          const draft = JSON.parse(savedDraft)
+          if (draft.summary) setBuilderSummary(draft.summary)
+          if (draft.skills) setBuilderSkills(draft.skills)
+          if (draft.projects) setBuilderProjects(draft.projects)
+        } catch (err) {
+          console.error('Failed to parse draft from localStorage:', err)
+        }
+      }
+    }
+  }, [candidate])
+
+  // Save draft to localStorage whenever fields change (only for client-only draft fields)
+  useEffect(() => {
+    if (candidate) {
+      const draft = {
+        summary: builderSummary,
+        skills: builderSkills,
+        projects: builderProjects
+      }
+      localStorage.setItem(`resume_builder_draft_${candidate.id}`, JSON.stringify(draft))
+    }
+  }, [candidate, builderSummary, builderSkills, builderProjects])
+
+  const handleFileUpload = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!selectedFile || !candidate) return
+
+    setUploading(true)
+    setUploadError(null)
+    setUploadSuccess(null)
+
+    const formData = new FormData()
+    formData.append('resume', selectedFile)
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) {
+        setUploadError('Authentication session not found.')
+        setUploading(false)
+        return
+      }
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/candidate/resume`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        },
+        body: formData
+      })
+
+      const data = await response.json()
+      if (response.ok) {
+        setUploadSuccess('Resume uploaded successfully!')
+        setSelectedFile(null)
+        const fileInput = document.getElementById('doc-file-input') as HTMLInputElement
+        if (fileInput) fileInput.value = ''
+        fetchResume()
+      } else {
+        setUploadError(data.error || 'Failed to upload resume.')
+      }
+    } catch (err: any) {
+      console.error('Error uploading file:', err)
+      setUploadError(err.message || 'Error occurred during upload.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const handleDownload = () => {
+    if (resume?.download_url) {
+      window.open(resume.download_url, '_blank')
+    } else {
+      alert('Download URL not found.')
+    }
+  }
+
+  const handleDelete = async (docId: string) => {
+    if (!confirm('Are you sure you want to delete this resume?')) return
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/candidate/resume/${docId}`, {
+        method: 'DELETE',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      })
+      const data = await response.json()
+      if (response.ok) {
+        setResume(null)
+        setUploadSuccess('Resume deleted successfully!')
+      } else {
+        alert(data.error || 'Failed to delete resume.')
+      }
+    } catch (err) {
+      console.error('Error deleting resume:', err)
+      alert('Error occurred while deleting resume.')
+    }
+  }
+
+  const fetchBuilderData = async () => {
+    setLoadingDocs(true)
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      })
+      const data = await response.json()
+      if (response.ok) {
+        if (data.personalInfo) {
+          setBuilderPersonalInfo({
+            first_name: data.personalInfo.first_name || '',
+            middle_name: data.personalInfo.middle_name || '',
+            last_name: data.personalInfo.last_name || '',
+            email: data.personalInfo.email || '',
+            phone: data.personalInfo.phone || '',
+            address: data.personalInfo.address || ''
+          })
+        }
+        setBuilderEducation(data.education || [])
+        setBuilderExperience(data.experience || [])
+      }
+    } catch (err) {
+      console.error('Error fetching builder data:', err)
+    } finally {
+      setLoadingDocs(false)
+    }
+  }
+
+
+  // Skills handlers
+  const handleAddSkill = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!skillInput.trim()) return
+    if (!builderSkills.includes(skillInput.trim())) {
+      setBuilderSkills([...builderSkills, skillInput.trim()])
+    }
+    setSkillInput('')
+  }
+
+  const handleRemoveSkill = (skillToRemove: string) => {
+    setBuilderSkills(builderSkills.filter(s => s !== skillToRemove))
+  }
+
+  // Projects handlers
+  const handleAddProject = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!projTitle.trim()) return
+
+    const newProject = {
+      title: projTitle.trim(),
+      description: projDesc.trim(),
+      technologies: projTech.trim(),
+      duration: projDuration.trim()
+    }
+
+    if (editingProjIndex !== null) {
+      const updatedProjects = [...builderProjects]
+      updatedProjects[editingProjIndex] = newProject
+      setBuilderProjects(updatedProjects)
+      setEditingProjIndex(null)
+    } else {
+      setBuilderProjects([...builderProjects, newProject])
+    }
+
+    setProjTitle('')
+    setProjDesc('')
+    setProjTech('')
+    setProjDuration('')
+  }
+
+  const handleEditProject = (index: number) => {
+    const proj = builderProjects[index]
+    setProjTitle(proj.title || '')
+    setProjDesc(proj.description || '')
+    setProjTech(proj.technologies || '')
+    setProjDuration(proj.duration || '')
+    setEditingProjIndex(index)
+  }
+
+  const handleDeleteProject = (index: number) => {
+    setBuilderProjects(builderProjects.filter((_, idx) => idx !== index))
+    if (editingProjIndex === index) {
+      setEditingProjIndex(null)
+      setProjTitle('')
+      setProjDesc('')
+      setProjTech('')
+      setProjDuration('')
+    }
+  }
+
+  // Helper to autosave education and experience directly to database in real-time
+  const autoSaveBuilderData = async (updatedEdu: any[], updatedExp: any[]) => {
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          personalInfo: builderPersonalInfo,
+          education: updatedEdu,
+          experience: updatedExp
+        })
+      })
+    } catch (err) {
+      console.error('Error auto-saving education/experience:', err)
+    }
+  }
+
+  // Education handlers
+  const handleAddEducation = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!eduQual.trim()) return
+
+    const isSchoolLevel = eduQual === '10th Grade' || eduQual === '12th Grade'
+    if (isSchoolLevel && !eduSchool.trim()) return
+    if (!isSchoolLevel && !eduUniv.trim()) return
+
+    const eduData = {
+      id: editingEduId || `temp_${Date.now()}`,
+      qualification: eduQual.trim(),
+      institute_name: isSchoolLevel ? eduSchool.trim() : '',
+      university: isSchoolLevel ? '' : eduUniv.trim(),
+      year_of_passing: eduYear ? parseInt(eduYear) : null,
+      percentage: eduPct ? parseFloat(eduPct) : null
+    }
+
+    let updatedEdu = []
+    if (editingEduId) {
+      updatedEdu = builderEducation.map(edu => edu.id === editingEduId ? eduData : edu)
+      setBuilderEducation(updatedEdu)
+      setEditingEduId(null)
+    } else {
+      updatedEdu = [...builderEducation, eduData]
+      setBuilderEducation(updatedEdu)
+    }
+    autoSaveBuilderData(updatedEdu, builderExperience)
+
+    setEduQual('')
+    setEduSchool('')
+    setEduUniv('')
+    setEduYear('')
+    setEduPct('')
+  }
+
+  const handleEditEducation = (id: string) => {
+    const edu = builderEducation.find(e => e.id === id)
+    if (!edu) return
+    setEduQual(edu.qualification || '')
+    setEduSchool(edu.institute_name || '')
+    setEduUniv(edu.university || '')
+    setEduYear(edu.year_of_passing ? edu.year_of_passing.toString() : '')
+    setEduPct(edu.percentage ? edu.percentage.toString() : '')
+    setEditingEduId(id)
+  }
+
+  const handleDeleteEducation = (id: string) => {
+    const updatedEdu = builderEducation.filter(e => e.id !== id)
+    setBuilderEducation(updatedEdu)
+    autoSaveBuilderData(updatedEdu, builderExperience)
+    if (editingEduId === id) {
+      setEditingEduId(null)
+      setEduQual('')
+      setEduSchool('')
+      setEduUniv('')
+      setEduYear('')
+      setEduPct('')
+    }
+  }
+
+  // Experience handlers
+  const handleAddExperience = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!expCompany.trim() || !expRole.trim()) return
+
+    const expData = {
+      id: editingExpId || `temp_${Date.now()}`,
+      company_name: expCompany.trim(),
+      designation: expRole.trim(),
+      start_date: expStart || null,
+      end_date: expCurrent ? null : (expEnd || null),
+      currently_working: expCurrent,
+      responsibilities: expResp.trim()
+    }
+
+    let updatedExp = []
+    if (editingExpId) {
+      updatedExp = builderExperience.map(exp => exp.id === editingExpId ? expData : exp)
+      setBuilderExperience(updatedExp)
+      setEditingExpId(null)
+    } else {
+      updatedExp = [...builderExperience, expData]
+      setBuilderExperience(updatedExp)
+    }
+    autoSaveBuilderData(builderEducation, updatedExp)
+
+    setExpCompany('')
+    setExpRole('')
+    setExpStart('')
+    setExpEnd('')
+    setExpCurrent(false)
+    setExpResp('')
+  }
+
+  const handleEditExperience = (id: string) => {
+    const exp = builderExperience.find(e => e.id === id)
+    if (!exp) return
+    setExpCompany(exp.company_name || '')
+    setExpRole(exp.designation || '')
+    setExpStart(exp.start_date ? exp.start_date.substring(0, 10) : '')
+    setExpEnd(exp.end_date ? exp.end_date.substring(0, 10) : '')
+    setExpCurrent(!!exp.currently_working)
+    setExpResp(exp.responsibilities || '')
+    setEditingExpId(id)
+  }
+
+  const handleDeleteExperience = (id: string) => {
+    const updatedExp = builderExperience.filter(e => e.id !== id)
+    setBuilderExperience(updatedExp)
+    autoSaveBuilderData(builderEducation, updatedExp)
+    if (editingExpId === id) {
+      setEditingExpId(null)
+      setExpCompany('')
+      setExpRole('')
+      setExpStart('')
+      setExpEnd('')
+      setExpCurrent(false)
+      setExpResp('')
+    }
+  }
+
+  const handleSaveBuilderData = async () => {
+    setSavingBuilder(true)
+    setUploadError(null)
+    setUploadSuccess(null)
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) {
+        setUploadError('Authentication session not found.')
+        return
+      }
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          personalInfo: builderPersonalInfo,
+          education: builderEducation,
+          experience: builderExperience
+        })
+      })
+
+      const data = await response.json()
+      if (response.ok) {
+        setUploadSuccess('Resume sections saved successfully!')
+      } else {
+        setUploadError(data.error || 'Failed to save resume sections.')
+      }
+    } catch (err: any) {
+      console.error('Error saving builder data:', err)
+      setUploadError(err.message || 'Error occurred during save.')
+    } finally {
+      setSavingBuilder(false)
+    }
+  }
+
+  const handleGeneratePdf = async () => {
+    if (resume) {
+      const confirmReplacement = window.confirm("Your current resume will be replaced. Continue?");
+      if (!confirmReplacement) {
+        return;
+      }
+    }
+
+    setGeneratingPdf(true)
+    setUploadError(null)
+    setUploadSuccess(null)
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+      if (!token) {
+        setUploadError('Authentication session not found.')
+        return
+      }
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+
+      // 1. Save data first
+      const saveResponse = await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          personalInfo: builderPersonalInfo,
+          education: builderEducation,
+          experience: builderExperience
+        })
+      })
+
+      if (!saveResponse.ok) {
+        const saveResult = await saveResponse.json()
+        throw new Error(saveResult.error || 'Failed to save education/experience details.')
+      }
+
+      // 2. Generate PDF
+      const generateResponse = await fetch(`${backendUrl}/api/candidate/generate-resume-pdf`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${token}`
+        },
+        body: JSON.stringify({
+          personalInfo: builderPersonalInfo,
+          summary: builderSummary,
+          skills: builderSkills,
+          projects: builderProjects,
+          education: builderEducation,
+          experience: builderExperience
+        })
+      })
+
+      const data = await generateResponse.json()
+      if (generateResponse.ok) {
+        setUploadSuccess('Resume PDF generated and uploaded successfully!')
+        fetchResume()
+      } else {
+        setUploadError(data.error || 'Failed to generate PDF resume.')
+      }
+    } catch (err: any) {
+      console.error('Error generating PDF resume:', err)
+      setUploadError(err.message || 'Error occurred during resume generation.')
+    } finally {
+      setGeneratingPdf(false)
+    }
   }
 
   // Completeness Calculation
@@ -109,12 +746,21 @@ export function CandidateDashboard() {
 
     const isBasicInfoComplete = basicInfoScore === 20
 
+    const isResumeComplete = !!resume || builderSummary.trim() !== '' || builderSkills.length > 0 || builderProjects.length > 0
+    const resumeScore = isResumeComplete ? 20 : 0
+
+    const isEduComplete = builderEducation.length > 0
+    const eduScore = isEduComplete ? 20 : 0
+
+    const isExpComplete = builderExperience.length > 0
+    const expScore = isExpComplete ? 20 : 0
+
     const sections = [
       { name: 'Basic Information', score: basicInfoScore, maxScore: 20, complete: isBasicInfoComplete },
       { name: 'Profile Photo', score: 0, maxScore: 20, complete: false },
-      { name: 'Resume', score: 0, maxScore: 20, complete: false },
-      { name: 'Education', score: 0, maxScore: 20, complete: false },
-      { name: 'Experience', score: 0, maxScore: 20, complete: false }
+      { name: 'Resume', score: resumeScore, maxScore: 20, complete: isResumeComplete },
+      { name: 'Education', score: eduScore, maxScore: 20, complete: isEduComplete },
+      { name: 'Experience', score: expScore, maxScore: 20, complete: isExpComplete }
     ]
 
     const totalPercentage = sections.reduce((sum, sec) => sum + sec.score, 0)
@@ -181,12 +827,17 @@ export function CandidateDashboard() {
         </div>
 
         <nav style={styles.navGroup}>
-          <div style={styles.navLinkActive}>
+          <div
+            onClick={() => setActiveTab('dashboard')}
+            style={activeTab === 'dashboard' ? styles.navLinkActive : styles.navLink}
+            className={activeTab !== 'dashboard' ? 'nav-link-hover' : ''}
+            title="Dashboard Overview"
+          >
             <LayoutDashboard size={18} />
             <span>Dashboard</span>
           </div>
 
-          <div 
+          <div
             onClick={() => navigate('/candidate/profile')}
             style={styles.navLink}
             className="nav-link-hover"
@@ -196,28 +847,70 @@ export function CandidateDashboard() {
             <span>Complete Profile</span>
           </div>
 
-          <div style={styles.navLinkDisabled} title="Upload Resume (Coming Soon)">
-            <FileText size={18} />
-            <span>Upload Resume</span>
-            <span style={styles.comingSoonTag}>Soon</span>
+          {/* Resume Main Tab and Submenu */}
+          <div>
+            <div
+              onClick={() => setActiveTab('documents')}
+              style={activeTab === 'documents' ? styles.navLinkActive : styles.navLink}
+              className={activeTab !== 'documents' ? 'nav-link-hover' : ''}
+              title="Resume"
+            >
+              <FileText size={18} />
+              <span>Resume</span>
+            </div>
+
+            {activeTab === 'documents' && resumeMode === 'builder' && (
+              <div style={{ paddingLeft: '12px', display: 'flex', flexDirection: 'column', gap: '2px', marginTop: '4px', borderLeft: '1px solid #cbd5e1', marginLeft: '24px' }}>
+                {[
+                  { id: 'personal', name: 'Personal Information' },
+                  { id: 'summary', name: 'Professional Summary' },
+                  { id: 'skills', name: 'Skills' },
+                  { id: 'projects', name: 'Projects' },
+                  { id: 'education', name: 'Education' },
+                  { id: 'experience', name: 'Experience' }
+                ].map((sec) => (
+                  <div
+                    key={sec.id}
+                    onClick={() => {
+                      const el = document.getElementById(`builder-section-${sec.id}`);
+                      if (el) {
+                        const mainEl = document.querySelector('main');
+                        if (mainEl) {
+                          const offsetTop = el.offsetTop - 40;
+                          mainEl.scrollTo({ top: offsetTop, behavior: 'smooth' });
+                        } else {
+                          el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }
+                      }
+                    }}
+                    style={{
+                      padding: '4px 8px',
+                      fontSize: '0.8rem',
+                      fontWeight: activeBuilderSection === sec.id ? 600 : 500,
+                      color: activeBuilderSection === sec.id ? '#4F5BD5' : '#64748b',
+                      cursor: 'pointer',
+                      borderRadius: '4px',
+                      backgroundColor: activeBuilderSection === sec.id ? 'rgba(79, 91, 213, 0.04)' : 'transparent',
+                      transition: 'all 0.2s',
+                      textAlign: 'left'
+                    }}
+                    className="builder-link-hover"
+                  >
+                    {sec.name}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div style={styles.navLinkDisabled} title="Education (Coming Soon)">
-            <GraduationCap size={18} />
-            <span>Education</span>
-            <span style={styles.comingSoonTag}>Soon</span>
-          </div>
-
-          <div style={styles.navLinkDisabled} title="Experience (Coming Soon)">
-            <Briefcase size={18} />
-            <span>Experience</span>
-            <span style={styles.comingSoonTag}>Soon</span>
-          </div>
-
-          <div style={styles.navLinkDisabled} title="Profile Photo (Coming Soon)">
-            <Camera size={18} />
-            <span>Profile Photo</span>
-            <span style={styles.comingSoonTag}>Soon</span>
+          <div
+            onClick={() => navigate('/candidate/documents')}
+            style={styles.navLink}
+            className="nav-link-hover"
+            title="Documents & Verification"
+          >
+            <FileCheck size={18} />
+            <span>Documents & Verification</span>
           </div>
 
           <div style={styles.navLinkDisabled} title="Application Status (Coming Soon)">
@@ -226,107 +919,1115 @@ export function CandidateDashboard() {
             <span style={styles.comingSoonTag}>Soon</span>
           </div>
         </nav>
-
-        <button onClick={handleLogout} style={styles.logoutBtnSidebar}>
-          <LogOut size={16} />
-          <span>Sign Out</span>
-        </button>
       </aside>
 
       {/* Right Content Panel */}
       <main style={styles.main}>
-        <header style={styles.header}>
-          <div style={styles.headerLeft}>
-            <h2 style={styles.welcomeText}>Welcome back, {candidate.first_name}!</h2>
-            <p style={styles.headerSubtitle}>Logged in as: {user?.email}</p>
-          </div>
-        </header>
-
-        {/* Dashboard Grid */}
-        <div style={styles.dashboardGrid}>
-          {/* Progress / Completion Card */}
-          <div style={styles.card}>
-            <div style={styles.cardHeader}>
-              <h3 style={styles.cardTitle}>Profile Completeness</h3>
-              <span style={styles.percentageVal}>{totalPercentage}%</span>
+        <div style={{ width: '100%', maxWidth: '1200px', margin: '0 auto', display: 'flex', flexDirection: 'column', gap: '2.5rem', flexGrow: 1 }}>
+          <header style={styles.header}>
+            <div style={styles.headerLeft}>
+              <h2 style={styles.welcomeText}>Welcome back, {candidate.first_name}!</h2>
+              <p style={styles.headerSubtitle}>Logged in as: {user?.email}</p>
             </div>
-            
-            {/* Progress Bar */}
-            <div style={styles.progressTrack}>
-              <div 
-                style={{ 
-                  ...styles.progressFill, 
-                  width: `${totalPercentage}%` 
-                }} 
-              />
-            </div>
-
-            {/* Checklist */}
-            <div style={styles.checklistSection}>
-              <h4 style={styles.checklistHeader}>Missing Requirements:</h4>
-              <ul style={styles.checklist}>
-                {missingSections.map((sec, index) => (
-                  <li key={index} style={styles.checklistItem}>
-                    <Clock size={14} style={{ color: '#f59e0b', flexShrink: 0 }} />
-                    <span>{sec}</span>
-                  </li>
-                ))}
-                {missingSections.length === 0 && (
-                  <li style={styles.checklistItem}>
-                    <CheckCircle2 size={14} style={{ color: '#10b981', flexShrink: 0 }} />
-                    <span>All sections completed!</span>
-                  </li>
-                )}
-              </ul>
-            </div>
-
-            <button 
-              onClick={() => navigate('/candidate/profile')}
-              style={styles.actionBtn}
-              className="action-btn-hover"
-            >
-              {totalPercentage === 100 ? 'Update Profile' : 'Complete Profile'}
+            <button onClick={handleLogout} style={styles.logoutBtnHeader}>
+              <LogOut size={16} />
+              <span>Sign Out</span>
             </button>
-          </div>
+          </header>
 
-          {/* Application Status Card */}
-          <div style={styles.card}>
-            <h3 style={styles.cardTitle}>Application Details</h3>
-            <div style={styles.statusSection}>
-              <div style={styles.statusRow}>
-                <span style={styles.statusLabel}>Candidate Code:</span>
-                <span style={styles.codeVal}>{candidate.candidate_code}</span>
+          {activeTab === 'dashboard' ? (
+            <>
+              {/* Dashboard Grid */}
+              <div style={styles.dashboardGrid}>
+                {/* Progress / Completion Card */}
+                <div style={styles.card}>
+                  <div style={styles.cardHeader}>
+                    <h3 style={styles.cardTitle}>Profile Completeness</h3>
+                    <span style={styles.percentageVal}>{totalPercentage}%</span>
+                  </div>
+
+                  {/* Progress Bar */}
+                  <div style={styles.progressTrack}>
+                    <div
+                      style={{
+                        ...styles.progressFill,
+                        width: `${totalPercentage}%`
+                      }}
+                    />
+                  </div>
+
+                  {/* Checklist */}
+                  <div style={styles.checklistSection}>
+                    <h4 style={styles.checklistHeader}>Missing Requirements:</h4>
+                    <ul style={styles.checklist}>
+                      {missingSections.map((sec, index) => (
+                        <li key={index} style={styles.checklistItem}>
+                          <Clock size={14} style={{ color: '#f59e0b', flexShrink: 0 }} />
+                          <span>{sec}</span>
+                        </li>
+                      ))}
+                      {missingSections.length === 0 && (
+                        <li style={styles.checklistItem}>
+                          <CheckCircle2 size={14} style={{ color: '#10b981', flexShrink: 0 }} />
+                          <span>All sections completed!</span>
+                        </li>
+                      )}
+                    </ul>
+                  </div>
+
+                  <button
+                    onClick={() => navigate('/candidate/profile')}
+                    style={styles.actionBtn}
+                    className="action-btn-hover"
+                  >
+                    {totalPercentage === 100 ? 'Update Profile' : 'Complete Profile'}
+                  </button>
+                </div>
+
+                {/* Application Status Card */}
+                <div style={styles.card}>
+                  <h3 style={styles.cardTitle}>Application Details</h3>
+                  <div style={styles.statusSection}>
+                    <div style={styles.statusRow}>
+                      <span style={styles.statusLabel}>Candidate Code:</span>
+                      <span style={styles.codeVal}>{candidate.candidate_code}</span>
+                    </div>
+                    <div style={styles.statusRow}>
+                      <span style={styles.statusLabel}>Status:</span>
+                      <span style={{
+                        fontSize: '0.8rem',
+                        fontWeight: 600,
+                        color: statusBadge.color,
+                        backgroundColor: statusBadge.bgColor,
+                        border: `1px solid ${statusBadge.borderColor}`,
+                        padding: '6px 12px',
+                        borderRadius: '20px',
+                        display: 'inline-block'
+                      }}>
+                        {statusBadge.label}
+                      </span>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div style={styles.statusRow}>
-                <span style={styles.statusLabel}>Status:</span>
-                <span style={{
-                  fontSize: '0.8rem',
-                  fontWeight: 600,
-                  color: statusBadge.color,
-                  backgroundColor: statusBadge.bgColor,
-                  border: `1px solid ${statusBadge.borderColor}`,
-                  padding: '6px 12px',
-                  borderRadius: '20px',
-                  display: 'inline-block'
-                }}>
-                  {statusBadge.label}
-                </span>
+
+              {/* Informational Panel */}
+              <section style={styles.infoBanner}>
+                <HelpCircle size={24} style={{ color: '#4F5BD5', flexShrink: 0 }} />
+                <div>
+                  <h4 style={styles.infoTitle}>Registration Stage Completed</h4>
+                  <p style={styles.infoText}>
+                    Your base recruiter registration is complete. Additional modules (Resume parsing, Education, Experience upload, and Profile Photo capture) will be enabled by the HR recruiter in the subsequent stage.
+                  </p>
+                </div>
+              </section>
+            </>
+          ) : (
+            <div style={styles.documentManager}>
+              {/* Mode Selector Option Pills */}
+              <div style={{
+                display: 'flex',
+                gap: '12px',
+                marginBottom: '20px',
+                borderBottom: '1px solid #e2e8f0',
+                paddingBottom: '12px',
+                width: '100%'
+              }}>
+                <button
+                  onClick={() => setResumeMode('upload')}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '20px',
+                    border: 'none',
+                    backgroundColor: resumeMode === 'upload' ? '#4F5BD5' : '#f1f5f9',
+                    color: resumeMode === 'upload' ? '#ffffff' : '#475569',
+                    fontWeight: 600,
+                    fontSize: '0.85rem',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s'
+                  }}
+                >
+                  Upload Existing Resume
+                </button>
+                <button
+                  onClick={() => setResumeMode('builder')}
+                  style={{
+                    padding: '8px 16px',
+                    borderRadius: '20px',
+                    border: 'none',
+                    backgroundColor: resumeMode === 'builder' ? '#4F5BD5' : '#f1f5f9',
+                    color: resumeMode === 'builder' ? '#ffffff' : '#475569',
+                    fontWeight: 600,
+                    fontSize: '0.85rem',
+                    cursor: 'pointer',
+                    transition: 'all 0.2s'
+                  }}
+                >
+                  Create Resume (Recommended)
+                </button>
               </div>
+
+              {resumeMode === 'upload' ? (
+                <>
+                  {/* Upload form card */}
+                  <div style={styles.card}>
+                    <h2 style={{ ...styles.cardTitle, fontSize: '1.5rem', borderBottom: '1px solid #e2e8f0', paddingBottom: '12px', width: '100%', textAlign: 'left', fontFamily: "'Fraunces', serif" }}>
+                      Resume
+                    </h2>
+                    <h3 style={{ ...styles.cardTitle, fontSize: '1.1rem', marginTop: '8px', width: '100%', textAlign: 'left', fontWeight: 600, color: '#475569' }}>
+                      Upload Existing Resume
+                    </h3>
+
+                    <form onSubmit={handleFileUpload} style={{ ...styles.uploadForm, width: '100%', marginTop: '16px' }}>
+                      <div style={styles.formGroup}>
+                        <label style={styles.fieldLabel}>Select Resume File (PDF, DOC, DOCX - Max 5MB)</label>
+                        <div style={styles.fileDropzone}>
+                          <input
+                            id="doc-file-input"
+                            type="file"
+                            accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                            onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+                            style={styles.fileInputHidden}
+                          />
+                          <label htmlFor="doc-file-input" style={styles.fileInputLabel}>
+                            <Upload size={24} style={{ color: '#4F5BD5', marginBottom: '8px' }} />
+                            <span style={{ fontSize: '0.9rem', fontWeight: 600, color: '#0f172a' }}>
+                              {selectedFile ? selectedFile.name : 'Click to choose file'}
+                            </span>
+                            <span style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '4px' }}>
+                              {selectedFile ? `${(selectedFile.size / 1024 / 1024).toFixed(2)} MB` : 'PDF, DOC, or DOCX up to 5MB'}
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+
+                      {uploadError && (
+                        <div style={styles.errorAlert}>
+                          <AlertCircle size={16} />
+                          <span>{uploadError}</span>
+                        </div>
+                      )}
+
+                      {uploadSuccess && (
+                        <div style={styles.successAlert}>
+                          <CheckCircle2 size={16} />
+                          <span>{uploadSuccess}</span>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={uploading || !selectedFile}
+                        style={{
+                          ...styles.actionBtn,
+                          opacity: uploading || !selectedFile ? 0.6 : 1,
+                          cursor: uploading || !selectedFile ? 'not-allowed' : 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '8px',
+                          margin: 0
+                        }}
+                        className={!uploading && selectedFile ? "action-btn-hover" : ""}
+                      >
+                        {uploading ? (
+                          <>
+                            <Loader2 size={16} className="spinner" style={{ color: '#ffffff' }} />
+                            <span>Uploading Resume...</span>
+                          </>
+                        ) : (
+                          <>
+                            <Upload size={16} />
+                            <span>Upload Resume</span>
+                          </>
+                        )}
+                      </button>
+                    </form>
+                  </div>
+
+                  {/* Display of uploaded resume */}
+                  <div style={styles.card}>
+                    <h3 style={{ ...styles.cardTitle, width: '100%', textAlign: 'left', fontFamily: "'Fraunces', serif" }}>My Resume</h3>
+
+                    {loadingDocs ? (
+                      <div style={styles.docsLoader}>
+                        <Loader2 size={24} className="spinner" style={styles.spinner} />
+                        <span style={{ fontSize: '0.9rem', color: '#64748b' }}>Refreshing resume status...</span>
+                      </div>
+                    ) : !resume ? (
+                      <div style={styles.noDocsBanner}>
+                        <FileDown size={36} style={{ color: '#94a3b8', marginBottom: '8px' }} />
+                        <p style={{ margin: 0, fontSize: '0.9rem', color: '#64748b', fontWeight: 500 }}>No resume uploaded yet.</p>
+                      </div>
+                    ) : (
+                      <div style={styles.tableResponsive}>
+                        <table style={styles.table}>
+                          <thead>
+                            <tr style={styles.tableHeaderRow}>
+                              <th style={styles.tableHeader}>Resume Filename</th>
+                              <th style={styles.tableHeader}>Source</th>
+                              <th style={styles.tableHeader}>Upload/Generation Date</th>
+                              <th style={styles.tableHeaderAction}>Actions</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            <tr style={styles.tableRow}>
+                              <td style={styles.tableCell}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                                  <FileText size={16} style={{ color: '#4F5BD5', flexShrink: 0 }} />
+                                  <span style={{ fontWeight: 500, color: '#0f172a', wordBreak: 'break-all' }}>{resume.file_name}</span>
+                                </div>
+                              </td>
+                              <td style={styles.tableCell}>
+                                <span style={{
+                                  padding: '4px 8px',
+                                  borderRadius: '6px',
+                                  fontSize: '0.75rem',
+                                  fontWeight: 600,
+                                  backgroundColor: resume.resume_source === 'GENERATED' ? '#e0e7ff' : '#f1f5f9',
+                                  color: resume.resume_source === 'GENERATED' ? '#4f46e5' : '#475569',
+                                  display: 'inline-block'
+                                }}>
+                                  {resume.resume_source === 'GENERATED' ? 'Generated Resume' : 'Uploaded Resume'}
+                                </span>
+                              </td>
+                              <td style={styles.tableCell}>
+                                {new Date(resume.uploaded_at).toLocaleDateString(undefined, {
+                                  year: 'numeric',
+                                  month: 'short',
+                                  day: 'numeric'
+                                })}
+                              </td>
+                              <td style={styles.tableCellAction}>
+                                <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                                  <button
+                                    onClick={() => setShowPreview(true)}
+                                    style={{ ...styles.actionBtnIcon, color: '#4F5BD5' }}
+                                    title="Preview Resume"
+                                    className="icon-btn-hover"
+                                  >
+                                    <Eye size={14} />
+                                  </button>
+                                  <button
+                                    onClick={handleDownload}
+                                    style={styles.actionBtnIcon}
+                                    title="Download Resume"
+                                    className="icon-btn-hover"
+                                  >
+                                    <Download size={14} />
+                                  </button>
+                                  <button
+                                    onClick={() => handleDelete(resume.id)}
+                                    style={{ ...styles.actionBtnIcon, color: '#ef4444' }}
+                                    title="Delete Resume"
+                                    className="icon-btn-hover-delete"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : (
+                /* Builder Interface Code */
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', width: '100%' }} className="builder-layout">
+                  {/* Form fields column */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+                    {/* 1. Personal Information */}
+                    <div id="builder-section-personal" style={styles.card}>
+                      <h3 style={{ ...styles.cardTitle, width: '100%', textAlign: 'left', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px', marginBottom: '12px' }}>
+                        1. Personal Information
+                      </h3>
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%' }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>First Name</label>
+                            <input
+                              type="text"
+                              value={builderPersonalInfo.first_name}
+                              disabled
+                              style={{ ...styles.inputField, backgroundColor: '#f1f5f9', cursor: 'not-allowed', color: '#64748b' }}
+                            />
+                          </div>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Middle Name</label>
+                            <input
+                              type="text"
+                              value={builderPersonalInfo.middle_name}
+                              disabled
+                              style={{ ...styles.inputField, backgroundColor: '#f1f5f9', cursor: 'not-allowed', color: '#64748b' }}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Last Name</label>
+                            <input
+                              type="text"
+                              value={builderPersonalInfo.last_name}
+                              disabled
+                              style={{ ...styles.inputField, backgroundColor: '#f1f5f9', cursor: 'not-allowed', color: '#64748b' }}
+                            />
+                          </div>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Email</label>
+                            <input
+                              type="email"
+                              value={builderPersonalInfo.email}
+                              disabled
+                              style={{ ...styles.inputField, backgroundColor: '#f1f5f9', cursor: 'not-allowed', color: '#64748b' }}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Phone</label>
+                            <input
+                              type="text"
+                              value={builderPersonalInfo.phone}
+                              disabled
+                              style={{ ...styles.inputField, backgroundColor: '#f1f5f9', cursor: 'not-allowed', color: '#64748b' }}
+                            />
+                          </div>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Address / Location</label>
+                            <input
+                              type="text"
+                              value={builderPersonalInfo.address}
+                              disabled
+                              style={{ ...styles.inputField, backgroundColor: '#f1f5f9', cursor: 'not-allowed', color: '#64748b' }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 2. Professional Summary */}
+                    <div id="builder-section-summary" style={styles.card}>
+                      <h3 style={{ ...styles.cardTitle, width: '100%', textAlign: 'left', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px', marginBottom: '12px' }}>
+                        2. Professional Summary
+                      </h3>
+                      <div style={{ ...styles.formGroup, width: '100%' }}>
+                        <label style={styles.fieldLabel}>Summary Text</label>
+                        <textarea
+                          rows={4}
+                          value={builderSummary}
+                          onChange={(e) => setBuilderSummary(e.target.value)}
+                          placeholder="Write a brief professional overview..."
+                          style={{ ...styles.inputField, resize: 'vertical', minHeight: '80px', padding: '10px' }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* 3. Skills */}
+                    <div id="builder-section-skills" style={styles.card}>
+                      <h3 style={{ ...styles.cardTitle, width: '100%', textAlign: 'left', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px', marginBottom: '12px' }}>
+                        3. Skills
+                      </h3>
+                      <div style={{ display: 'flex', gap: '12px', width: '100%', marginBottom: '12px', flexWrap: 'wrap' }}>
+                        <form onSubmit={handleAddSkill} style={{ display: 'flex', gap: '8px', flex: 1, minWidth: '200px' }}>
+                          <input
+                            type="text"
+                            placeholder="Type a custom skill"
+                            value={skillInput}
+                            onChange={(e) => setSkillInput(e.target.value)}
+                            style={{ ...styles.inputField, margin: 0 }}
+                          />
+                          <button
+                            type="submit"
+                            style={{
+                              backgroundColor: '#4F5BD5',
+                              color: '#ffffff',
+                              border: 'none',
+                              borderRadius: '8px',
+                              padding: '0 16px',
+                              fontWeight: 600,
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Add
+                          </button>
+                        </form>
+
+                        <div style={{ display: 'flex', flex: 1, minWidth: '200px' }}>
+                          <select
+                            onChange={(e) => {
+                              const val = e.target.value
+                              if (val && !builderSkills.includes(val)) {
+                                setBuilderSkills([...builderSkills, val])
+                              }
+                              e.target.value = '' // reset dropdown selection
+                            }}
+                            style={{ ...styles.selectField, width: '100%' }}
+                          >
+                            <option value="">Or select a sample skill...</option>
+                            {SAMPLE_SKILLS.map((skill, idx) => (
+                              <option key={idx} value={skill}>{skill}</option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', width: '100%' }}>
+                        {builderSkills.length === 0 ? (
+                          <span style={{ fontSize: '0.85rem', color: '#94a3b8', fontStyle: 'italic' }}>No skills added.</span>
+                        ) : (
+                          builderSkills.map((s, idx) => (
+                            <span
+                              key={idx}
+                              style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: '6px',
+                                backgroundColor: 'rgba(79, 91, 213, 0.08)',
+                                color: '#4F5BD5',
+                                border: '1px solid rgba(79, 91, 213, 0.15)',
+                                padding: '4px 10px',
+                                borderRadius: '16px',
+                                fontSize: '0.8rem',
+                                fontWeight: 600
+                              }}
+                            >
+                              {s}
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSkill(s)}
+                                style={{
+                                  border: 'none',
+                                  background: 'none',
+                                  color: '#4F5BD5',
+                                  cursor: 'pointer',
+                                  fontSize: '0.85rem',
+                                  padding: 0,
+                                  display: 'inline-flex',
+                                  alignItems: 'center'
+                                }}
+                              >
+                                &times;
+                              </button>
+                            </span>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 4. Projects */}
+                    <div id="builder-section-projects" style={styles.card}>
+                      <h3 style={{ ...styles.cardTitle, width: '100%', textAlign: 'left', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px', marginBottom: '12px' }}>
+                        4. Projects
+                      </h3>
+
+                      {/* Add/Edit Project Form */}
+                      <form onSubmit={handleAddProject} style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%', padding: '12px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1', marginBottom: '16px' }}>
+                        <h4 style={{ margin: 0, fontSize: '0.9rem', fontWeight: 600, color: '#475569' }}>
+                          {editingProjIndex !== null ? 'Edit Project' : 'Add Project'}
+                        </h4>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Project Title</label>
+                            <input
+                              type="text"
+                              value={projTitle}
+                              onChange={(e) => setProjTitle(e.target.value)}
+                              style={{ ...styles.inputField, margin: 0 }}
+                            />
+                          </div>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Duration (e.g. 3 months)</label>
+                            <input
+                              type="text"
+                              value={projDuration}
+                              onChange={(e) => setProjDuration(e.target.value)}
+                              style={{ ...styles.inputField, margin: 0 }}
+                            />
+                          </div>
+                        </div>
+                        <div style={styles.formGroup}>
+                          <label style={styles.fieldLabel}>Technologies Used (comma separated)</label>
+                          <input
+                            type="text"
+                            placeholder="e.g. React, Node.js, PostgreSQL"
+                            value={projTech}
+                            onChange={(e) => setProjTech(e.target.value)}
+                            style={{ ...styles.inputField, margin: 0 }}
+                          />
+                        </div>
+                        <div style={styles.formGroup}>
+                          <label style={styles.fieldLabel}>Description</label>
+                          <textarea
+                            rows={2}
+                            value={projDesc}
+                            onChange={(e) => setProjDesc(e.target.value)}
+                            style={{ ...styles.inputField, resize: 'vertical', minHeight: '60px', margin: 0 }}
+                          />
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                          {editingProjIndex !== null && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingProjIndex(null)
+                                setProjTitle('')
+                                setProjDesc('')
+                                setProjTech('')
+                                setProjDuration('')
+                              }}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '6px',
+                                border: '1px solid #cbd5e1',
+                                backgroundColor: '#ffffff',
+                                color: '#64748b',
+                                fontSize: '0.8rem',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              backgroundColor: '#4F5BD5',
+                              color: '#ffffff',
+                              fontWeight: 600,
+                              fontSize: '0.8rem',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {editingProjIndex !== null ? 'Update Project' : 'Add to List'}
+                          </button>
+                        </div>
+                      </form>
+
+                      {/* Project List */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
+                        {builderProjects.length === 0 ? (
+                          <span style={{ fontSize: '0.85rem', color: '#94a3b8', fontStyle: 'italic' }}>No projects added.</span>
+                        ) : (
+                          builderProjects.map((p, idx) => (
+                            <div key={idx} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', backgroundColor: '#f1f5f9', borderRadius: '8px', width: '100%' }}>
+                              <div style={{ overflow: 'hidden' }}>
+                                <span style={{ fontWeight: 600, fontSize: '0.85rem', color: '#0f172a' }}>{p.title}</span>
+                                {p.duration && <span style={{ fontSize: '0.75rem', color: '#64748b', marginLeft: '6px' }}>({p.duration})</span>}
+                              </div>
+                              <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditProject(idx)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'none',
+                                    color: '#4F5BD5',
+                                    fontSize: '0.8rem',
+                                    cursor: 'pointer',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteProject(idx)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'none',
+                                    color: '#ef4444',
+                                    fontSize: '0.8rem',
+                                    cursor: 'pointer',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 5. Education */}
+                    <div id="builder-section-education" style={styles.card}>
+                      <h3 style={{ ...styles.cardTitle, width: '100%', textAlign: 'left', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px', marginBottom: '12px' }}>
+                        5. Education
+                      </h3>
+
+                      {/* Add/Edit Education Form */}
+                      <form onSubmit={handleAddEducation} style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%', padding: '12px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1', marginBottom: '16px' }}>
+                        <h4 style={{ margin: 0, fontSize: '0.9rem', fontWeight: 600, color: '#475569' }}>
+                          {editingEduId ? 'Edit Education Entry' : 'Add Education Entry'}
+                        </h4>
+                        {/* Dynamic School / University toggle */}
+                        {(!eduQual || eduQual === '10th Grade' || eduQual === '12th Grade') ? (
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                            <div style={styles.formGroup}>
+                              <label style={styles.fieldLabel}>Qualification/Degree</label>
+                              <select
+                                value={eduQual}
+                                onChange={(e) => setEduQual(e.target.value)}
+                                style={{ ...styles.selectField, margin: 0, width: '100%' }}
+                              >
+                                <option value="">Select Qualification...</option>
+                                <option value="10th Grade">10th Grade</option>
+                                <option value="12th Grade">12th Grade</option>
+                                <option value="Undergraduate">Undergraduate</option>
+                                <option value="Graduate">Graduate</option>
+                                <option value="Postgraduate">Postgraduate</option>
+                                <option value="Diploma">Diploma</option>
+                                <option value="Doctorate (Ph.D.)">Doctorate (Ph.D.)</option>
+                              </select>
+                            </div>
+                            <div style={styles.formGroup}>
+                              <label style={styles.fieldLabel}>School/Institute Name</label>
+                              <input
+                                type="text"
+                                placeholder="e.g. St. Xavier's High School"
+                                value={eduSchool}
+                                onChange={(e) => setEduSchool(e.target.value)}
+                                style={{ ...styles.inputField, margin: 0 }}
+                              />
+                            </div>
+                          </div>
+                        ) : (
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                            <div style={styles.formGroup}>
+                              <label style={styles.fieldLabel}>Qualification/Degree</label>
+                              <select
+                                value={eduQual}
+                                onChange={(e) => setEduQual(e.target.value)}
+                                style={{ ...styles.selectField, margin: 0, width: '100%' }}
+                              >
+                                <option value="">Select Qualification...</option>
+                                <option value="10th Grade">10th Grade</option>
+                                <option value="12th Grade">12th Grade</option>
+                                <option value="Undergraduate">Undergraduate</option>
+                                <option value="Graduate">Graduate</option>
+                                <option value="Postgraduate">Postgraduate</option>
+                                <option value="Diploma">Diploma</option>
+                                <option value="Doctorate (Ph.D.)">Doctorate (Ph.D.)</option>
+                              </select>
+                            </div>
+                            <div style={styles.formGroup}>
+                              <label style={styles.fieldLabel}>University / College Name</label>
+                              <input
+                                type="text"
+                                placeholder="e.g. Stanford University"
+                                value={eduUniv}
+                                onChange={(e) => setEduUniv(e.target.value)}
+                                style={{ ...styles.inputField, margin: 0 }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Year of Passing</label>
+                            <input
+                              type="number"
+                              placeholder="e.g. 2024"
+                              value={eduYear}
+                              onChange={(e) => setEduYear(e.target.value)}
+                              style={{ ...styles.inputField, margin: 0 }}
+                            />
+                          </div>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>
+                              {(!eduQual || eduQual === '10th Grade' || eduQual === '12th Grade') ? 'Percentage (%)' : 'CGPA'}
+                            </label>
+                            <input
+                              type="number"
+                              step="0.01"
+                              placeholder={(!eduQual || eduQual === '10th Grade' || eduQual === '12th Grade') ? 'e.g. 92.50' : 'e.g. 8.50'}
+                              value={eduPct}
+                              onChange={(e) => setEduPct(e.target.value)}
+                              style={{ ...styles.inputField, margin: 0 }}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                          {editingEduId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingEduId(null)
+                                setEduQual('')
+                                setEduSchool('')
+                                setEduUniv('')
+                                setEduYear('')
+                                setEduPct('')
+                              }}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '6px',
+                                border: '1px solid #cbd5e1',
+                                backgroundColor: '#ffffff',
+                                color: '#64748b',
+                                fontSize: '0.8rem',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              backgroundColor: '#4F5BD5',
+                              color: '#ffffff',
+                              fontWeight: 600,
+                              fontSize: '0.8rem',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {editingEduId ? 'Update Entry' : 'Add to List'}
+                          </button>
+                        </div>
+                      </form>
+
+                      {/* Education List */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
+                        {builderEducation.length === 0 ? (
+                          <span style={{ fontSize: '0.85rem', color: '#94a3b8', fontStyle: 'italic' }}>No education entries added.</span>
+                        ) : (
+                          builderEducation.map((edu) => (
+                            <div key={edu.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', backgroundColor: '#f1f5f9', borderRadius: '8px', width: '100%' }}>
+                              <div style={{ overflow: 'hidden' }}>
+                                <span style={{ fontWeight: 600, fontSize: '0.85rem', color: '#0f172a' }}>{edu.qualification}</span>
+                                <span style={{ fontSize: '0.75rem', color: '#64748b', marginLeft: '6px' }}>
+                                  {edu.institute_name || edu.university}
+                                  {edu.year_of_passing ? ` (${edu.year_of_passing})` : ''}
+                                  {edu.percentage ? ` - ${edu.qualification === '10th Grade' || edu.qualification === '12th Grade' ? `${edu.percentage}%` : `CGPA: ${edu.percentage}`}` : ''}
+                                </span>
+                              </div>
+                              <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditEducation(edu.id)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'none',
+                                    color: '#4F5BD5',
+                                    fontSize: '0.8rem',
+                                    cursor: 'pointer',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteEducation(edu.id)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'none',
+                                    color: '#ef4444',
+                                    fontSize: '0.8rem',
+                                    cursor: 'pointer',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* 6. Work Experience */}
+                    <div id="builder-section-experience" style={styles.card}>
+                      <h3 style={{ ...styles.cardTitle, width: '100%', textAlign: 'left', borderBottom: '1px solid #e2e8f0', paddingBottom: '8px', marginBottom: '12px' }}>
+                        6. Experience
+                      </h3>
+
+                      {/* Add/Edit Experience Form */}
+                      <form onSubmit={handleAddExperience} style={{ display: 'flex', flexDirection: 'column', gap: '12px', width: '100%', padding: '12px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px dashed #cbd5e1', marginBottom: '16px' }}>
+                        <h4 style={{ margin: 0, fontSize: '0.9rem', fontWeight: 600, color: '#475569' }}>
+                          {editingExpId ? 'Edit Experience Entry' : 'Add Experience Entry'}
+                        </h4>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Company Name</label>
+                            <input
+                              type="text"
+                              value={expCompany}
+                              onChange={(e) => setExpCompany(e.target.value)}
+                              style={{ ...styles.inputField, margin: 0 }}
+                            />
+                          </div>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Designation/Role</label>
+                            <input
+                              type="text"
+                              placeholder="e.g. Software Engineer"
+                              value={expRole}
+                              onChange={(e) => setExpRole(e.target.value)}
+                              style={{ ...styles.inputField, margin: 0 }}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>Start Date</label>
+                            <input
+                              type="date"
+                              value={expStart}
+                              onChange={(e) => setExpStart(e.target.value)}
+                              style={{ ...styles.inputField, margin: 0 }}
+                            />
+                          </div>
+                          <div style={styles.formGroup}>
+                            <label style={styles.fieldLabel}>End Date</label>
+                            <input
+                              type="date"
+                              disabled={expCurrent}
+                              value={expEnd}
+                              onChange={(e) => setExpEnd(e.target.value)}
+                              style={{ ...styles.inputField, margin: 0, opacity: expCurrent ? 0.5 : 1 }}
+                            />
+                          </div>
+                        </div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%' }}>
+                          <input
+                            id="currentlyWorkingCheck"
+                            type="checkbox"
+                            checked={expCurrent}
+                            onChange={(e) => setExpCurrent(e.target.checked)}
+                            style={{ cursor: 'pointer' }}
+                          />
+                          <label htmlFor="currentlyWorkingCheck" style={{ fontSize: '0.8rem', color: '#475569', fontWeight: 600, cursor: 'pointer' }}>
+                            I currently work here
+                          </label>
+                        </div>
+                        <div style={styles.formGroup}>
+                          <label style={styles.fieldLabel}>Responsibilities/Description</label>
+                          <textarea
+                            rows={3}
+                            placeholder="Describe your role, projects, and achievements..."
+                            value={expResp}
+                            onChange={(e) => setExpResp(e.target.value)}
+                            style={{ ...styles.inputField, resize: 'vertical', minHeight: '60px', margin: 0 }}
+                          />
+                        </div>
+                        <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end' }}>
+                          {editingExpId && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingExpId(null)
+                                setExpCompany('')
+                                setExpRole('')
+                                setExpStart('')
+                                setExpEnd('')
+                                setExpCurrent(false)
+                                setExpResp('')
+                              }}
+                              style={{
+                                padding: '6px 12px',
+                                borderRadius: '6px',
+                                border: '1px solid #cbd5e1',
+                                backgroundColor: '#ffffff',
+                                color: '#64748b',
+                                fontSize: '0.8rem',
+                                cursor: 'pointer'
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                          <button
+                            type="submit"
+                            style={{
+                              padding: '6px 12px',
+                              borderRadius: '6px',
+                              border: 'none',
+                              backgroundColor: '#4F5BD5',
+                              color: '#ffffff',
+                              fontWeight: 600,
+                              fontSize: '0.8rem',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            {editingExpId ? 'Update Entry' : 'Add to List'}
+                          </button>
+                        </div>
+                      </form>
+
+                      {/* Experience List */}
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
+                        {builderExperience.length === 0 ? (
+                          <span style={{ fontSize: '0.85rem', color: '#94a3b8', fontStyle: 'italic' }}>No experience entries added.</span>
+                        ) : (
+                          builderExperience.map((exp) => (
+                            <div key={exp.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', backgroundColor: '#f1f5f9', borderRadius: '8px', width: '100%' }}>
+                              <div style={{ overflow: 'hidden' }}>
+                                <span style={{ fontWeight: 600, fontSize: '0.85rem', color: '#0f172a' }}>{exp.designation}</span>
+                                <span style={{ fontSize: '0.75rem', color: '#64748b', marginLeft: '6px' }}>{exp.company_name}</span>
+                              </div>
+                              <div style={{ display: 'flex', gap: '8px', flexShrink: 0 }}>
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditExperience(exp.id)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'none',
+                                    color: '#4F5BD5',
+                                    fontSize: '0.8rem',
+                                    cursor: 'pointer',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  Edit
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteExperience(exp.id)}
+                                  style={{
+                                    border: 'none',
+                                    background: 'none',
+                                    color: '#ef4444',
+                                    fontSize: '0.8rem',
+                                    cursor: 'pointer',
+                                    fontWeight: 600
+                                  }}
+                                >
+                                  Delete
+                                </button>
+                              </div>
+                            </div>
+                          ))
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Actions (Save / Generate) */}
+                    <div id="builder-section-preview" style={{ display: 'flex', gap: '12px', width: '100%' }}>
+                      <button
+                        onClick={handleSaveBuilderData}
+                        disabled={savingBuilder || generatingPdf}
+                        style={{
+                          flex: 1,
+                          padding: '12px',
+                          borderRadius: '8px',
+                          border: '1px solid #4F5BD5',
+                          backgroundColor: '#ffffff',
+                          color: '#4F5BD5',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px'
+                        }}
+                      >
+                        {savingBuilder ? (
+                          <>
+                            <Loader2 size={16} className="spinner" style={{ color: '#4F5BD5' }} />
+                            <span>Saving...</span>
+                          </>
+                        ) : (
+                          <span>Save Builder Sections</span>
+                        )}
+                      </button>
+                      <button
+                        onClick={handleGeneratePdf}
+                        disabled={savingBuilder || generatingPdf}
+                        style={{
+                          flex: 1,
+                          padding: '12px',
+                          borderRadius: '8px',
+                          border: 'none',
+                          backgroundColor: '#4F5BD5',
+                          color: '#ffffff',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px'
+                        }}
+                      >
+                        {generatingPdf ? (
+                          <>
+                            <Loader2 size={16} className="spinner" style={{ color: '#ffffff' }} />
+                            <span>Generating PDF...</span>
+                          </>
+                        ) : (
+                          <span>Generate Resume PDF</span>
+                        )}
+                      </button>
+                    </div>
+
+                    {uploadError && (
+                      <div style={{ ...styles.errorAlert, width: '100%' }}>
+                        <AlertCircle size={16} />
+                        <span>{uploadError}</span>
+                      </div>
+                    )}
+
+                    {uploadSuccess && (
+                      <div style={{ ...styles.successAlert, width: '100%' }}>
+                        <CheckCircle2 size={16} />
+                        <span>{uploadSuccess}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </main>
+
+      {showPreview && (
+        <div style={styles.previewOverlay}>
+          <div style={{ ...styles.previewModal, width: 'min(900px, 95%)', maxHeight: '90vh', display: 'flex', flexDirection: 'column' }}>
+            <header style={styles.previewHeader}>
+              <div style={{ textAlign: 'left' }}>
+                <span style={styles.previewEyebrow}>Active Resume Preview</span>
+                <h2 style={styles.previewTitle}>{resume?.file_name}</h2>
+              </div>
+              <button onClick={() => setShowPreview(false)} style={styles.previewCloseBtn} aria-label="Close" data-tooltip="Close">
+                <X size={20} />
+              </button>
+            </header>
+            <div style={{ flex: 1, overflow: 'hidden', marginTop: '16px', borderRadius: '8px', border: '1px solid #e2e8f0', minHeight: '500px', display: 'flex', backgroundColor: '#f8fafc' }}>
+              {resume?.file_name?.toLowerCase().endsWith('.pdf') ? (
+                <iframe
+                  src={resume?.download_url}
+                  style={{ width: '100%', height: '100%', minHeight: '500px', border: 'none' }}
+                  title="Resume PDF Preview"
+                />
+              ) : (resume?.file_name?.toLowerCase().endsWith('.docx') || resume?.file_name?.toLowerCase().endsWith('.doc')) ? (
+                <iframe
+                  src={`https://view.officeapps.live.com/op/embed.aspx?src=${encodeURIComponent(resume?.download_url)}`}
+                  style={{ width: '100%', height: '100%', minHeight: '500px', border: 'none' }}
+                  title="Resume Word Preview"
+                />
+              ) : (
+                <div style={{ padding: '24px', textAlign: 'center', color: '#64748b', margin: 'auto' }}>
+                  <p style={{ fontWeight: 600, fontSize: '1rem', marginBottom: '8px' }}>Preview not available for this format.</p>
+                  <a href={resume?.download_url} target="_blank" rel="noreferrer" style={{ color: '#4F5BD5', textDecoration: 'underline', fontWeight: 500 }}>
+                    Download file instead
+                  </a>
+                </div>
+              )}
             </div>
           </div>
         </div>
-
-        {/* Informational Panel */}
-        <section style={styles.infoBanner}>
-          <HelpCircle size={24} style={{ color: '#4F5BD5', flexShrink: 0 }} />
-          <div>
-            <h4 style={styles.infoTitle}>Registration Stage Completed</h4>
-            <p style={styles.infoText}>
-              Your base recruiter registration is complete. Additional modules (Resume parsing, Education, Experience upload, and Profile Photo capture) will be enabled by the HR recruiter in the subsequent stage.
-            </p>
-          </div>
-        </section>
-      </main>
+      )}
     </div>
   )
 }
@@ -363,10 +2064,21 @@ if (typeof document !== 'undefined') {
     .spinner {
       animation: spin 1s linear infinite;
     }
-    .nav-link-hover {
+    .nav-link-hover:hover {
+      background-color: rgba(79, 91, 213, 0.04) !important;
+      color: #4F5BD5 !important;
+    }
+    .submenu-link-hover {
       transition: all 0.2s;
     }
-    .nav-link-hover:hover {
+    .submenu-link-hover:hover {
+      background-color: rgba(79, 91, 213, 0.04) !important;
+      color: #4F5BD5 !important;
+    }
+    .builder-link-hover {
+      transition: all 0.2s;
+    }
+    .builder-link-hover:hover {
       background-color: rgba(79, 91, 213, 0.04) !important;
       color: #4F5BD5 !important;
     }
@@ -381,12 +2093,42 @@ if (typeof document !== 'undefined') {
     .action-btn-hover:active {
       transform: translateY(0);
     }
+    @keyframes pulse {
+      0% { transform: scale(0.95); opacity: 0.7; }
+      50% { transform: scale(1.2); opacity: 1; }
+      100% { transform: scale(0.95); opacity: 0.7; }
+    }
+    .pulse-dot {
+      width: 6px;
+      height: 6px;
+      background-color: #d97706;
+      border-radius: 50%;
+      display: inline-block;
+      animation: pulse 1.5s infinite ease-in-out;
+    }
+    .icon-btn-hover {
+      transition: all 0.2s;
+    }
+    .icon-btn-hover:hover {
+      background-color: rgba(79, 91, 213, 0.08) !important;
+      color: #4F5BD5 !important;
+    }
+    .icon-btn-hover-delete {
+      transition: all 0.2s;
+    }
+    .icon-btn-hover-delete:hover {
+      background-color: rgba(239, 68, 68, 0.08) !important;
+      color: #ef4444 !important;
+    }
     @media (max-width: 900px) {
       .dashboard-layout {
         flex-direction: column !important;
+        height: auto !important;
+        overflow: auto !important;
       }
       aside {
         width: 100% !important;
+        height: auto !important;
         border-right: none !important;
         border-bottom: 1px solid #e2e8f0 !important;
         padding: 1.5rem !important;
@@ -394,6 +2136,8 @@ if (typeof document !== 'undefined') {
       }
       main {
         padding: 1.5rem !important;
+        height: auto !important;
+        overflow: visible !important;
       }
     }
   `
@@ -403,13 +2147,15 @@ if (typeof document !== 'undefined') {
 const styles = {
   container: {
     display: 'flex',
-    minHeight: '100vh',
+    height: '100vh',
+    overflow: 'hidden',
     backgroundColor: '#f8fafc',
     color: '#0f172a',
     fontFamily: "'Inter', sans-serif",
   },
   sidebar: {
     width: '280px',
+    height: '100vh',
     borderRight: '1px solid #e2e8f0',
     backgroundColor: '#ffffff',
     padding: '2.5rem 1.5rem',
@@ -520,6 +2266,21 @@ const styles = {
     fontSize: '0.9rem',
     transition: 'all 0.2s',
     width: '100%',
+  },
+  logoutBtnHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '0.5rem',
+    backgroundColor: '#ffffff',
+    border: '1px solid #cbd5e1',
+    color: '#ef4444',
+    padding: '0.6rem 1.2rem',
+    borderRadius: '8px',
+    cursor: 'pointer',
+    fontWeight: 600,
+    fontSize: '0.85rem',
+    transition: 'all 0.2s',
   },
   main: {
     flexGrow: 1,
@@ -758,5 +2519,231 @@ const styles = {
     textAlign: 'center' as const,
     width: '100%',
     boxSizing: 'border-box' as const,
+  },
+  documentManager: {
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '2rem',
+  },
+  uploadForm: {
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '1.5rem',
+  },
+  formGroup: {
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '8px',
+    textAlign: 'left' as const,
+  },
+  fieldLabel: {
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    color: '#475569',
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.05em',
+  },
+  selectField: {
+    padding: '12px 16px',
+    border: '1px solid #cbd5e1',
+    borderRadius: '10px',
+    fontSize: '0.95rem',
+    color: '#0f172a',
+    backgroundColor: '#ffffff',
+    outline: 'none',
+    boxShadow: '0 1px 2px rgba(0, 0, 0, 0.05)',
+    fontFamily: 'inherit',
+    cursor: 'pointer',
+  },
+  inputField: {
+    padding: '12px 16px',
+    border: '1px solid #cbd5e1',
+    borderRadius: '10px',
+    fontSize: '0.95rem',
+    color: '#0f172a',
+    backgroundColor: '#ffffff',
+    outline: 'none',
+    boxShadow: '0 1px 2px rgba(0, 0, 0, 0.05)',
+    fontFamily: 'inherit',
+    boxSizing: 'border-box' as const,
+    width: '100%',
+  },
+  fileDropzone: {
+    border: '2px dashed #cbd5e1',
+    borderRadius: '12px',
+    padding: '24px',
+    textAlign: 'center' as const,
+    backgroundColor: '#f8fafc',
+    cursor: 'pointer',
+    transition: 'all 0.2s',
+  },
+  fileInputHidden: {
+    display: 'none',
+  },
+  fileInputLabel: {
+    display: 'flex',
+    flexDirection: 'column' as const,
+    alignItems: 'center',
+    cursor: 'pointer',
+  },
+  errorAlert: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    color: '#dc2626',
+    backgroundColor: 'rgba(220, 38, 38, 0.05)',
+    border: '1px solid rgba(220, 38, 38, 0.1)',
+    padding: '12px 16px',
+    borderRadius: '10px',
+    fontSize: '0.9rem',
+    textAlign: 'left' as const,
+  },
+  successAlert: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    color: '#059669',
+    backgroundColor: 'rgba(5, 150, 105, 0.05)',
+    border: '1px solid rgba(5, 150, 105, 0.1)',
+    padding: '12px 16px',
+    borderRadius: '10px',
+    fontSize: '0.9rem',
+    textAlign: 'left' as const,
+  },
+  docsLoader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '10px',
+    padding: '40px 0',
+  },
+  noDocsBanner: {
+    display: 'flex',
+    flexDirection: 'column' as const,
+    alignItems: 'center',
+    justifyContent: 'center',
+    padding: '40px 20px',
+    backgroundColor: '#f8fafc',
+    borderRadius: '12px',
+    border: '1px dashed #cbd5e1',
+  },
+  tableResponsive: {
+    overflowX: 'auto' as const,
+    width: '100%',
+  },
+  table: {
+    width: '100%',
+    borderCollapse: 'collapse' as const,
+    textAlign: 'left' as const,
+  },
+  tableHeaderRow: {
+    borderBottom: '2px solid #cbd5e1',
+  },
+  tableHeader: {
+    padding: '12px 16px',
+    fontSize: '0.8rem',
+    fontWeight: 700,
+    color: '#475569',
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.05em',
+  },
+  tableHeaderAction: {
+    padding: '12px 16px',
+    fontSize: '0.8rem',
+    fontWeight: 700,
+    color: '#475569',
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.05em',
+    textAlign: 'right' as const,
+  },
+  tableRow: {
+    borderBottom: '1px solid #f1f5f9',
+    transition: 'background-color 0.2s',
+  },
+  tableCell: {
+    padding: '14px 16px',
+    fontSize: '0.9rem',
+    color: '#334155',
+  },
+  tableCellAction: {
+    padding: '14px 16px',
+    textAlign: 'right' as const,
+  },
+  typeBadge: {
+    fontSize: '0.75rem',
+    fontWeight: 600,
+    color: '#4F5BD5',
+    backgroundColor: 'rgba(79, 91, 213, 0.08)',
+    border: '1px solid rgba(79, 91, 213, 0.15)',
+    padding: '3px 8px',
+    borderRadius: '12px',
+    textTransform: 'uppercase' as const,
+  },
+  actionBtnIcon: {
+    border: '1px solid #e2e8f0',
+    backgroundColor: '#ffffff',
+    color: '#475569',
+    borderRadius: '8px',
+    width: '28px',
+    height: '28px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    cursor: 'pointer',
+    outline: 'none',
+    transition: 'all 0.2s',
+  },
+  pulseDot: {
+    marginRight: '2px',
+  },
+  previewOverlay: {
+    position: 'fixed' as const,
+    inset: 0,
+    backgroundColor: 'rgba(15, 23, 42, 0.3)',
+    backdropFilter: 'blur(8px)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    zIndex: 100,
+    padding: '20px',
+  },
+  previewModal: {
+    backgroundColor: '#ffffff',
+    border: '1px solid #e2e8f0',
+    borderRadius: '20px',
+    padding: '32px',
+    color: '#0f172a',
+    boxShadow: '0 20px 25px -5px rgba(15, 23, 42, 0.05), 0 8px 10px -6px rgba(15, 23, 42, 0.05)',
+    fontFamily: 'Inter, system-ui, sans-serif',
+  },
+  previewHeader: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'flex-start',
+    borderBottom: '1px solid #e2e8f0',
+    paddingBottom: '16px',
+  },
+  previewEyebrow: {
+    fontSize: '0.85rem',
+    fontFamily: 'Consolas, monospace',
+    color: '#4F5BD5',
+    fontWeight: 600,
+  },
+  previewTitle: {
+    margin: '4px 0 0 0',
+    fontSize: '1.5rem',
+    fontWeight: 700,
+  },
+  previewCloseBtn: {
+    background: 'none',
+    border: 'none',
+    color: '#475569',
+    cursor: 'pointer',
+    padding: '4px',
+    borderRadius: '6px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    transition: 'all 0.2s',
   },
 }

@@ -1,4 +1,6 @@
-import { X, User, Mail, Phone, Briefcase, Calendar, Info } from 'lucide-react'
+import { useState, useEffect } from 'react'
+import { X, User, Mail, Phone, Briefcase, Calendar, Info, FileText, Download, Loader2, AlertCircle } from 'lucide-react'
+import { supabase } from '../lib/supabase'
 import { CANDIDATE_STATUS_STYLES } from '../constants/status'
 
 interface CandidateDetailsModalProps {
@@ -7,6 +9,55 @@ interface CandidateDetailsModalProps {
 }
 
 export function CandidateDetailsModal({ candidate, onClose }: CandidateDetailsModalProps) {
+
+  const [resume, setResume] = useState<any | null>(null)
+  const [loadingDocs, setLoadingDocs] = useState(false)
+  const [errorDocs, setErrorDocs] = useState<string | null>(null)
+
+  useEffect(() => {
+    const fetchDocs = async () => {
+      setLoadingDocs(true)
+      setErrorDocs(null)
+      try {
+        const { data: { session } } = await supabase.auth.getSession()
+        const token = session?.access_token
+        if (!token) {
+          setErrorDocs('Authentication session not found.')
+          return
+        }
+
+        const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+        const res = await fetch(`${backendUrl}/api/candidate/resume?candidateId=${candidate.id}`, {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        })
+        const data = await res.json()
+        if (res.ok) {
+          setResume(data)
+        } else {
+          setErrorDocs(data?.error || 'Failed to retrieve resume details.')
+        }
+      } catch (err: any) {
+        console.error('Error fetching resume:', err)
+        setErrorDocs('Failed to fetch resume from server.')
+      } finally {
+        setLoadingDocs(false)
+      }
+    }
+
+    if (candidate?.id) {
+      fetchDocs()
+    }
+  }, [candidate.id])
+
+  const handleDownload = () => {
+    if (resume?.download_url) {
+      window.open(resume.download_url, '_blank')
+    } else {
+      alert('Download URL not found.')
+    }
+  }
 
   const getFullName = () => {
     const parts = [candidate.first_name, candidate.middle_name, candidate.last_name]
@@ -147,6 +198,73 @@ export function CandidateDetailsModal({ candidate, onClose }: CandidateDetailsMo
                 <span><strong>Last Updated:</strong> {formatDate(candidate.updated_at)}</span>
               </div>
             </div>
+          </div>
+
+          <div style={styles.section}>
+            <h3 style={styles.secTitle}>
+              <FileText size={16} style={{ color: '#a855f7' }} />
+              <span>Candidate Resume</span>
+            </h3>
+            
+            {loadingDocs ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '8px 0' }}>
+                <Loader2 size={16} className="spinner" style={{ color: '#7c3aed' }} />
+                <span style={{ fontSize: '0.9rem', color: '#64748b' }}>Loading resume...</span>
+              </div>
+            ) : errorDocs ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: '#ef4444', padding: '8px 0' }}>
+                <AlertCircle size={16} />
+                <span style={{ fontSize: '0.9rem' }}>{errorDocs}</span>
+              </div>
+            ) : !resume ? (
+              <div style={{ fontSize: '0.9rem', color: '#64748b', fontStyle: 'italic', padding: '4px 0' }}>
+                No resume uploaded by this candidate.
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%' }}>
+                <div style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '10px 14px',
+                  backgroundColor: '#f8fafc',
+                  border: '1px solid #e2e8f0',
+                  borderRadius: '10px',
+                  fontSize: '0.9rem'
+                }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 }}>
+                    <FileText size={16} style={{ color: '#7c3aed', flexShrink: 0 }} />
+                    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                      <span style={{ fontWeight: 600, color: '#1e293b', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        {resume.file_name}
+                      </span>
+                      <span style={{ fontSize: '0.75rem', color: '#64748b' }}>
+                        Uploaded: {new Date(resume.uploaded_at).toLocaleDateString()}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    onClick={handleDownload}
+                    style={{
+                      border: '1px solid #cbd5e1',
+                      backgroundColor: '#ffffff',
+                      color: '#475569',
+                      borderRadius: '8px',
+                      width: '28px',
+                      height: '28px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0
+                    }}
+                    title="Download/View Resume"
+                  >
+                    <Download size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

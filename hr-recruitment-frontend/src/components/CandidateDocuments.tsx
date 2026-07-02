@@ -1,0 +1,959 @@
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { supabase } from '../lib/supabase'
+import { useAuthStore } from '../store/useAuthStore'
+import {
+  LogOut,
+  User,
+  FileText,
+  Clock,
+  AlertCircle,
+  LayoutDashboard,
+  FileCheck,
+  CreditCard,
+  BookOpen,
+  Upload,
+  Eye,
+  CheckCircle2,
+  ImageIcon,
+  Globe
+} from 'lucide-react'
+
+interface CandidateRecord {
+  id: string
+  first_name: string
+  middle_name?: string
+  last_name: string
+  email: string
+  status: string
+  candidate_code: string
+}
+
+interface UploadedDocDetails {
+  id: string
+  file_name: string
+  uploaded_at: string
+  ai_status: string
+  download_url: string | null
+}
+
+export function CandidateDocuments() {
+  const navigate = useNavigate()
+  const clearAuth = useAuthStore((state) => state.clearAuth)
+
+  const [loading, setLoading] = useState(true)
+  const [candidate, setCandidate] = useState<CandidateRecord | null>(null)
+  const [fetchError, setFetchError] = useState<string | null>(null)
+
+  // Document management states
+  const [uploadedDocs, setUploadedDocs] = useState<Record<string, UploadedDocDetails>>({})
+  const [currentUploadType, setCurrentUploadType] = useState<string | null>(null)
+  const [uploadingType, setUploadingType] = useState<string | null>(null)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
+
+  // Fetch candidate profile and uploaded documents on mount
+  useEffect(() => {
+    const fetchProfileAndDocs = async () => {
+      try {
+        const { data: { session } } = await supabase.auth.getSession()
+        const token = session?.access_token
+
+        if (!token) {
+          setFetchError('Authentication session not found. Please log in again.')
+          setLoading(false)
+          return
+        }
+
+        // Fetch profile
+        const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+        const response = await fetch(`${backendUrl}/api/candidate/profile`, {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        })
+
+        const candidateData = await response.json()
+
+        if (!response.ok) {
+          throw new Error(candidateData.error || 'Failed to fetch candidate profile.')
+        }
+
+        setCandidate(candidateData)
+
+        // Fetch candidate's active documents via backend API
+        const docsResponse = await fetch(`${backendUrl}/api/candidate/documents`, {
+          headers: {
+            'Authorization': `Bearer ${token}`
+          }
+        })
+
+        const docsResult = await docsResponse.json()
+
+        if (docsResponse.ok && docsResult.success && docsResult.documents) {
+          const docsMap: Record<string, UploadedDocDetails> = {}
+          docsResult.documents.forEach((d: any) => {
+            docsMap[d.document_type] = {
+              id: d.id,
+              file_name: d.file_name,
+              uploaded_at: d.uploaded_at,
+              ai_status: d.ai_status || 'PENDING',
+              download_url: d.download_url
+            }
+          })
+          setUploadedDocs(docsMap)
+        } else {
+          console.error('Failed to fetch documents via API:', docsResult.error)
+        }
+      } catch (err: any) {
+        console.error('Initialization error:', err)
+        setFetchError(err.message || 'Failed to retrieve candidate information.')
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    fetchProfileAndDocs()
+  }, [])
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut()
+    clearAuth()
+    navigate('/')
+  }
+
+  // Trigger hidden file picker
+  const triggerFileInput = (docType: string) => {
+    setCurrentUploadType(docType)
+    setUploadError(null)
+    setUploadSuccess(null)
+    const fileInput = document.getElementById('generic-file-input') as HTMLInputElement
+    if (fileInput) {
+      fileInput.value = '' // Clear previous selection
+      fileInput.click()
+    }
+  }
+
+  // Handle file upload
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    const docType = currentUploadType
+
+    if (!file || !docType) return
+
+    setUploadingType(docType)
+    setUploadError(null)
+    setUploadSuccess(null)
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+
+      if (!token) {
+        throw new Error('Your session has expired. Please log in again.')
+      }
+
+      // Prepare payload
+      const formData = new FormData()
+      formData.append('file', file)
+      formData.append('document_type', docType)
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      console.log('>>> [FRONTEND DOCUMENT UPLOAD] Sending request...')
+      console.log('API URL:', `${backendUrl}/api/candidate/document-upload`)
+      console.log('document_type:', docType)
+      console.log('selected file name:', file.name)
+
+      const response = await fetch(`${backendUrl}/api/candidate/document-upload`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        },
+        body: formData
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to upload document.')
+      }
+
+      // Update state with newly uploaded document details
+      setUploadedDocs((prev) => ({
+        ...prev,
+        [docType]: {
+          id: data.document.id,
+          file_name: data.document.file_name,
+          uploaded_at: data.document.uploaded_at,
+          ai_status: data.document.ai_status || 'PENDING',
+          download_url: data.document.download_url
+        }
+      }))
+
+      setUploadSuccess(`Successfully uploaded ${file.name}!`)
+    } catch (err: any) {
+      console.error('File upload error:', err)
+      setUploadError(err.message || 'An error occurred during file upload.')
+    } finally {
+      setUploadingType(null)
+      setCurrentUploadType(null)
+    }
+  }
+
+  const getDocIcon = (type: string) => {
+    switch (type) {
+      case 'PROFILE_PHOTO':
+        return <ImageIcon size={20} style={{ color: '#4F5BD5' }} />
+      case 'PASSPORT':
+        return <Globe size={20} style={{ color: '#4F5BD5' }} />
+      case 'PAN_CARD':
+        return <CreditCard size={20} style={{ color: '#4F5BD5' }} />
+      case 'ACADEMIC_TRANSCRIPT':
+        return <BookOpen size={20} style={{ color: '#4F5BD5' }} />
+      default:
+        return <FileText size={20} style={{ color: '#4F5BD5' }} />
+    }
+  }
+
+  const renderStatusBadge = (status: string) => {
+    const normalized = status?.toUpperCase() || 'PENDING'
+    switch (normalized) {
+      case 'VERIFIED':
+        return (
+          <span style={styles.verifiedBadge}>
+            <CheckCircle2 size={10} />
+            VERIFIED
+          </span>
+        )
+      case 'REJECTED':
+        return (
+          <span style={styles.rejectedBadge}>
+            <AlertCircle size={10} />
+            REJECTED
+          </span>
+        )
+      default:
+        return (
+          <span style={styles.pendingBadge}>
+            <span style={styles.pendingDot}></span>
+            PENDING
+          </span>
+        )
+    }
+  }
+
+  // Loading Screen
+  if (loading) {
+    return (
+      <div style={styles.loadingContainer}>
+        <Loader2 size={48} className="spinner" style={styles.spinner} />
+        <p style={styles.loadingText}>Loading verification center...</p>
+      </div>
+    )
+  }
+
+  // Error Screen
+  if (fetchError || !candidate) {
+    return (
+      <div style={styles.errorContainer}>
+        <div style={styles.errorCard}>
+          <AlertCircle size={48} style={styles.errorIcon} />
+          <h2 style={styles.errorTitle}>Account Setup Issue</h2>
+          <p style={styles.errorCardText}>{fetchError || 'Candidate profile not found.'}</p>
+          <button onClick={handleLogout} style={styles.logoutBtn}>
+            <LogOut size={16} />
+            <span>Sign Out</span>
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  const candidateName = [candidate.first_name, candidate.last_name].filter(Boolean).join(' ')
+
+  const docCategories = [
+    {
+      title: 'Identity Documents',
+      subtitle: 'Official government-issued identity documents for verification.',
+      items: [
+        { name: 'Profile Photo', key: 'PROFILE_PHOTO' },
+        { name: 'Passport', key: 'PASSPORT' },
+        { name: 'PAN Card', key: 'PAN_CARD' },
+        { name: 'Other ID Proof', key: 'OTHER_ID_PROOF' }
+      ]
+    },
+    {
+      title: 'Academic Documents',
+      subtitle: 'Educational certificates and academic transcripts.',
+      items: [
+        { name: 'Academic Transcript', key: 'ACADEMIC_TRANSCRIPT' },
+        { name: 'Certificates', key: 'CERTIFICATE' }
+      ]
+    },
+    {
+      title: 'Additional Documents',
+      subtitle: 'Optional supporting professional documentation.',
+      items: [
+        { name: 'Internship Certificate', key: 'INTERNSHIP_CERTIFICATE' },
+        { name: 'Training Certificate', key: 'TRAINING_CERTIFICATE' },
+        { name: 'Other Documents', key: 'OTHER' }
+      ]
+    }
+  ]
+
+  return (
+    <div className="dashboard-layout" style={styles.container}>
+      {/* Hidden File Input */}
+      <input
+        type="file"
+        id="generic-file-input"
+        style={{ display: 'none' }}
+        onChange={handleFileChange}
+      />
+
+      {/* Left Sidebar Panel */}
+      <aside style={styles.sidebar}>
+        <div style={styles.sidebarBrand}>
+          <div style={styles.avatar}>
+            {candidate.first_name[0]}
+            {candidate.last_name[0]}
+          </div>
+          <div>
+            <h1 style={styles.sidebarTitle}>Candidate Portal</h1>
+            <p style={styles.sidebarSubtitle}>{candidateName}</p>
+          </div>
+        </div>
+
+        <nav style={styles.navGroup}>
+          <div 
+            onClick={() => navigate('/candidate/dashboard', { state: { activeTab: 'dashboard' } })} 
+            style={styles.navLink} 
+            className="nav-link-hover"
+            title="Dashboard Overview"
+          >
+            <LayoutDashboard size={18} />
+            <span>Dashboard</span>
+          </div>
+
+          <div 
+            onClick={() => navigate('/candidate/profile')} 
+            style={styles.navLink} 
+            className="nav-link-hover"
+            title="Complete Profile"
+          >
+            <User size={18} />
+            <span>Complete Profile</span>
+          </div>
+
+          <div 
+            onClick={() => navigate('/candidate/dashboard', { state: { activeTab: 'documents' } })} 
+            style={styles.navLink} 
+            className="nav-link-hover"
+            title="Resume"
+          >
+            <FileText size={18} />
+            <span>Resume</span>
+          </div>
+
+          <div style={styles.navLinkActive} title="Documents & Verification">
+            <FileCheck size={18} />
+            <span>Documents & Verification</span>
+          </div>
+
+          <div style={styles.navLinkDisabled} title="Application Status (Coming Soon)">
+            <Clock size={18} />
+            <span>Status Audit</span>
+            <span style={styles.comingSoonTag}>Soon</span>
+          </div>
+        </nav>
+      </aside>
+
+      {/* Right Content Panel */}
+      <main style={styles.main}>
+        <header style={styles.header}>
+          <div style={styles.headerLeft}>
+            <h2 style={styles.welcomeText}>Documents & Verification</h2>
+            <p style={styles.headerSubtitle}>Upload and manage your credentials for identity verification and recruitment onboarding.</p>
+          </div>
+          <button onClick={handleLogout} style={styles.logoutBtnHeader}>
+            <LogOut size={16} />
+            <span>Sign Out</span>
+          </button>
+        </header>
+
+        {uploadSuccess && (
+          <div style={styles.successBanner}>
+            <CheckCircle2 size={20} style={{ flexShrink: 0 }} />
+            <span>{uploadSuccess}</span>
+          </div>
+        )}
+
+        {uploadError && (
+          <div style={styles.errorBanner}>
+            <AlertCircle size={20} style={{ flexShrink: 0 }} />
+            <span>{uploadError}</span>
+          </div>
+        )}
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          {docCategories.map((category) => (
+            <div key={category.title} style={styles.card}>
+              <div style={{ borderBottom: '1px solid #e2e8f0', paddingBottom: '16px', marginBottom: '16px' }}>
+                <h3 style={styles.categoryTitle}>{category.title}</h3>
+                <p style={styles.categorySubtitle}>{category.subtitle}</p>
+              </div>
+
+              <div style={styles.docsList}>
+                {category.items.map((doc) => {
+                  const uploaded = uploadedDocs[doc.key]
+                  return (
+                    <div key={doc.key} style={styles.docRow}>
+                      <div style={styles.docInfo}>
+                        <div style={styles.iconWrapper}>{getDocIcon(doc.key)}</div>
+                        <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
+                          <span style={styles.docName}>{doc.name}</span>
+                          {uploaded ? (
+                            <div style={styles.docMetaRow}>
+                              <span style={{ fontWeight: 500 }}>
+                                Document Name: <span style={{ color: '#0f172a', fontWeight: 600 }}>{uploaded.file_name}</span>
+                              </span>
+                              <span style={styles.metaDivider}>•</span>
+                              {renderStatusBadge(uploaded.ai_status)}
+                            </div>
+                          ) : (
+                            <div style={styles.docStatusWrapper}>
+                              <span style={styles.statusDot}></span>
+                              <span style={styles.statusLabel}>Not Uploaded</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div style={styles.actionsGroup}>
+                        {uploaded ? (
+                          <>
+                            {uploaded.download_url ? (
+                              <a
+                                href={uploaded.download_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                style={styles.viewBtnRow}
+                                title="View Document"
+                              >
+                                <Eye size={14} />
+                                <span>View Document</span>
+                              </a>
+                            ) : (
+                              <button style={styles.disabledBtn} disabled title="Loading download link">
+                                <Eye size={14} />
+                                <span>View Document</span>
+                              </button>
+                            )}
+                            <button
+                              onClick={() => triggerFileInput(doc.key)}
+                              disabled={uploadingType !== null}
+                              style={styles.replaceBtnRow}
+                              title="Upload Document"
+                            >
+                              <Upload size={14} />
+                              <span>{uploadingType === doc.key ? 'Uploading...' : 'Upload'}</span>
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            onClick={() => triggerFileInput(doc.key)}
+                            disabled={uploadingType !== null}
+                            style={uploadingType === doc.key ? styles.disabledBtn : styles.uploadBtnRow}
+                            title="Upload Document"
+                          >
+                            {uploadingType === doc.key ? (
+                              <>
+                                <Loader2 size={14} className="spinner" style={{ color: '#94a3b8' }} />
+                                <span>Uploading...</span>
+                              </>
+                            ) : (
+                              <>
+                                <Upload size={14} />
+                                <span>Upload</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          ))}
+        </div>
+      </main>
+    </div>
+  )
+}
+
+function Loader2({ size, className, style }: { size: number; className?: string; style?: React.CSSProperties }) {
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      style={style}
+    >
+      <path d="M21 12a9 9 0 1 1-6.219-8.56" />
+    </svg>
+  )
+}
+
+const styles = {
+  container: {
+    display: 'flex',
+    height: '100vh',
+    overflow: 'hidden',
+    backgroundColor: '#f8fafc',
+    color: '#0f172a',
+    fontFamily: "'Inter', sans-serif",
+  },
+  sidebar: {
+    width: '280px',
+    height: '100vh',
+    borderRight: '1px solid #e2e8f0',
+    backgroundColor: '#ffffff',
+    padding: '2.5rem 1.5rem',
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '2.5rem',
+    flexShrink: 0,
+    boxSizing: 'border-box' as const,
+  },
+  sidebarBrand: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '0.75rem',
+    textAlign: 'left' as const,
+  },
+  avatar: {
+    width: '40px',
+    height: '40px',
+    borderRadius: '10px',
+    backgroundColor: '#4F5BD5',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    fontWeight: 'bold',
+    fontSize: '0.9rem',
+    color: '#ffffff',
+    textTransform: 'uppercase' as const,
+  },
+  sidebarTitle: {
+    fontSize: '1.2rem',
+    margin: 0,
+    fontWeight: 700,
+    fontFamily: "'Fraunces', serif",
+    color: '#0f172a',
+  },
+  sidebarSubtitle: {
+    margin: '2px 0 0 0',
+    color: '#64748b',
+    fontSize: '0.8rem',
+    fontWeight: 500,
+  },
+  navGroup: {
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '8px',
+    flexGrow: 1,
+  },
+  navLinkActive: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    backgroundColor: 'rgba(79, 91, 213, 0.08)',
+    color: '#4F5BD5',
+    padding: '12px 16px',
+    borderRadius: '10px',
+    fontSize: '0.9rem',
+    fontWeight: 600,
+    cursor: 'default',
+    textAlign: 'left' as const,
+  },
+  navLink: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    color: '#475569',
+    padding: '12px 16px',
+    borderRadius: '10px',
+    fontSize: '0.9rem',
+    fontWeight: 500,
+    cursor: 'pointer',
+    textAlign: 'left' as const,
+    transition: 'all 0.2s',
+  },
+  navLinkDisabled: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '12px',
+    color: '#94a3b8',
+    padding: '12px 16px',
+    borderRadius: '10px',
+    fontSize: '0.9rem',
+    fontWeight: 500,
+    cursor: 'not-allowed',
+    position: 'relative' as const,
+    textAlign: 'left' as const,
+  },
+  comingSoonTag: {
+    position: 'absolute' as const,
+    right: '12px',
+    fontSize: '0.65rem',
+    fontWeight: 600,
+    color: '#94a3b8',
+    backgroundColor: '#f1f5f9',
+    padding: '2px 6px',
+    borderRadius: '8px',
+  },
+  main: {
+    flexGrow: 1,
+    padding: '2.5rem 3rem',
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '2.5rem',
+    overflowY: 'auto' as const,
+    boxSizing: 'border-box' as const,
+  },
+  header: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    borderBottom: '1px solid #e2e8f0',
+    paddingBottom: '1.5rem',
+    boxSizing: 'border-box' as const,
+  },
+  headerLeft: {
+    textAlign: 'left' as const,
+  },
+  welcomeText: {
+    margin: 0,
+    fontSize: '1.8rem',
+    fontWeight: 700,
+    fontFamily: "'Fraunces', serif",
+    color: '#0f172a',
+  },
+  headerSubtitle: {
+    margin: '4px 0 0 0',
+    color: '#64748b',
+    fontSize: '0.9rem',
+    lineHeight: '1.4',
+  },
+  card: {
+    backgroundColor: '#ffffff',
+    border: '1px solid #e2e8f0',
+    padding: '24px',
+    borderRadius: '16px',
+    boxShadow: '0 10px 30px -10px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.03)',
+    textAlign: 'left' as const,
+  },
+  categoryTitle: {
+    margin: 0,
+    fontSize: '1.1rem',
+    fontWeight: 700,
+    color: '#0f172a',
+    textAlign: 'left' as const,
+  },
+  categorySubtitle: {
+    margin: '4px 0 0 0',
+    fontSize: '0.85rem',
+    color: '#64748b',
+    textAlign: 'left' as const,
+  },
+  docsList: {
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '16px',
+  },
+  docRow: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    padding: '16px 20px',
+    border: '1px solid #f1f5f9',
+    borderRadius: '12px',
+    backgroundColor: '#f8fafc',
+    gap: '16px',
+    flexWrap: 'wrap' as const,
+  },
+  docInfo: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '16px',
+    textAlign: 'left' as const,
+  },
+  docMetaRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    flexWrap: 'wrap' as const,
+    marginTop: '6px',
+    fontSize: '0.8rem',
+    color: '#64748b',
+  },
+  metaDivider: {
+    color: '#cbd5e1',
+    fontWeight: 400,
+  },
+  iconWrapper: {
+    width: '40px',
+    height: '40px',
+    borderRadius: '8px',
+    backgroundColor: 'rgba(79, 91, 213, 0.08)',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  docName: {
+    fontSize: '0.95rem',
+    fontWeight: 600,
+    color: '#334155',
+  },
+  docStatusWrapper: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    marginTop: '4px',
+  },
+  statusDot: {
+    width: '6px',
+    height: '6px',
+    borderRadius: '50%',
+    backgroundColor: '#94a3b8',
+  },
+  statusLabel: {
+    fontSize: '0.8rem',
+    fontWeight: 500,
+    color: '#64748b',
+  },
+  actionsGroup: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+  },
+  uploadBtnRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '8px 16px',
+    borderRadius: '8px',
+    border: '1px solid #4F5BD5',
+    backgroundColor: '#ffffff',
+    color: '#4F5BD5',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    transition: 'all 0.2s',
+  },
+  viewBtnRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '8px 16px',
+    borderRadius: '8px',
+    border: '1px solid #4F5BD5',
+    backgroundColor: '#4F5BD5',
+    color: '#ffffff',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    textDecoration: 'none',
+    transition: 'background-color 0.2s',
+  },
+  replaceBtnRow: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '8px 16px',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#ffffff',
+    color: '#475569',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    transition: 'all 0.2s',
+  },
+  disabledBtn: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    padding: '8px 16px',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#f1f5f9',
+    color: '#94a3b8',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    cursor: 'not-allowed',
+  },
+  loadingContainer: {
+    minHeight: '100vh',
+    display: 'flex',
+    flexDirection: 'column' as const,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#f8fafc',
+    color: '#0f172a',
+    fontFamily: "'Inter', sans-serif",
+    gap: '16px',
+    padding: '24px',
+  },
+  loadingText: {
+    fontSize: '1rem',
+    fontWeight: 500,
+    color: '#64748b',
+  },
+  spinner: {
+    color: '#4F5BD5',
+  },
+  errorContainer: {
+    minHeight: '100vh',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#f8fafc',
+    padding: '24px',
+  },
+  errorCard: {
+    backgroundColor: '#ffffff',
+    border: '1px solid #e2e8f0',
+    padding: '32px',
+    borderRadius: '16px',
+    maxWidth: '400px',
+    textAlign: 'center' as const,
+    boxShadow: '0 10px 30px -10px rgba(15, 23, 42, 0.05)',
+  },
+  errorIcon: {
+    color: '#ef4444',
+    marginBottom: '16px',
+    marginInline: 'auto',
+  },
+  errorTitle: {
+    margin: 0,
+    fontSize: '1.25rem',
+    fontWeight: 700,
+    color: '#0f172a',
+  },
+  errorCardText: {
+    marginTop: '8px',
+    fontSize: '0.9rem',
+    color: '#64748b',
+    lineHeight: '1.5',
+  },
+  logoutBtn: {
+    marginTop: '24px',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '8px',
+    width: '100%',
+    padding: '10px',
+    backgroundColor: '#ef4444',
+    color: '#ffffff',
+    border: 'none',
+    borderRadius: '10px',
+    fontWeight: 600,
+    cursor: 'pointer',
+  },
+  successBanner: {
+    backgroundColor: '#ecfdf5',
+    border: '1px solid #10b981',
+    color: '#065f46',
+    padding: '16px',
+    borderRadius: '12px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    fontSize: '0.9rem',
+    fontWeight: 500,
+    textAlign: 'left' as const,
+    marginBottom: '20px',
+  },
+  errorBanner: {
+    backgroundColor: '#fef2f2',
+    border: '1px solid #ef4444',
+    color: '#991b1b',
+    padding: '16px',
+    borderRadius: '12px',
+    display: 'flex',
+    alignItems: 'center',
+    gap: '10px',
+    fontSize: '0.9rem',
+    fontWeight: 500,
+    textAlign: 'left' as const,
+    marginBottom: '20px',
+  },
+  logoutBtnHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '0.5rem',
+    backgroundColor: '#ffffff',
+    border: '1px solid #cbd5e1',
+    color: '#ef4444',
+    padding: '0.6rem 1.2rem',
+    borderRadius: '8px',
+    cursor: 'pointer',
+    fontWeight: 600,
+    fontSize: '0.85rem',
+    transition: 'all 0.2s',
+  },
+  verifiedBadge: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '2px 8px',
+    borderRadius: '12px',
+    fontSize: '0.7rem',
+    fontWeight: 600,
+    backgroundColor: '#ecfdf5',
+    color: '#10b981',
+    border: '1px solid rgba(16, 185, 129, 0.2)'
+  },
+  rejectedBadge: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '2px 8px',
+    borderRadius: '12px',
+    fontSize: '0.7rem',
+    fontWeight: 600,
+    backgroundColor: '#fef2f2',
+    color: '#ef4444',
+    border: '1px solid rgba(239, 68, 68, 0.2)'
+  },
+  pendingBadge: {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    padding: '2px 8px',
+    borderRadius: '12px',
+    fontSize: '0.7rem',
+    fontWeight: 600,
+    backgroundColor: '#fffbeb',
+    color: '#d97706',
+    border: '1px solid rgba(217, 119, 6, 0.2)'
+  },
+  pendingDot: {
+    width: '5px',
+    height: '5px',
+    borderRadius: '50%',
+    backgroundColor: '#d97706',
+    display: 'inline-block'
+  }
+}
