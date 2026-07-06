@@ -20,6 +20,9 @@ import {
   Trash2
 } from 'lucide-react'
 
+import { validateProfilePhoto } from '../services/profilePhotoValidation'
+import { DocumentPreviewModal } from './DocumentPreviewModal'
+
 interface CandidateRecord {
   id: string
   first_name: string
@@ -40,6 +43,13 @@ interface UploadedDocDetails {
   download_url: string | null
 }
 
+const MULTI_DOCUMENT_TYPES = [
+  'CERTIFICATE',
+  'INTERNSHIP_CERTIFICATE',
+  'TRAINING_CERTIFICATE',
+  'OTHER_DOCUMENT'
+]
+
 export function CandidateDocuments() {
   const navigate = useNavigate()
   const clearAuth = useAuthStore((state) => state.clearAuth)
@@ -49,11 +59,13 @@ export function CandidateDocuments() {
   const [fetchError, setFetchError] = useState<string | null>(null)
 
   // Document management states
-  const [uploadedDocs, setUploadedDocs] = useState<Record<string, UploadedDocDetails>>({})
+  const [uploadedDocs, setUploadedDocs] = useState<Record<string, UploadedDocDetails | UploadedDocDetails[]>>({})
   const [currentUploadType, setCurrentUploadType] = useState<string | null>(null)
   const [uploadingType, setUploadingType] = useState<string | null>(null)
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
+  const [validatingPhoto, setValidatingPhoto] = useState(false)
+  const [previewDoc, setPreviewDoc] = useState<{ url: string; name: string } | null>(null)
 
   const fetchDocs = async () => {
     try {
@@ -72,9 +84,9 @@ export function CandidateDocuments() {
       const docsResult = await docsResponse.json()
 
       if (docsResponse.ok && docsResult.success && docsResult.documents) {
-        const docsMap: Record<string, UploadedDocDetails> = {}
+        const docsMap: Record<string, UploadedDocDetails | UploadedDocDetails[]> = {}
         docsResult.documents.forEach((d: any) => {
-          docsMap[d.document_type] = {
+          const docDetail: UploadedDocDetails = {
             id: d.id,
             file_name: d.file_name,
             uploaded_at: d.uploaded_at,
@@ -83,7 +95,26 @@ export function CandidateDocuments() {
             validation_result: d.validation_result,
             download_url: d.download_url
           }
+
+          if (MULTI_DOCUMENT_TYPES.includes(d.document_type)) {
+            if (!docsMap[d.document_type]) {
+              docsMap[d.document_type] = []
+            }
+            (docsMap[d.document_type] as UploadedDocDetails[]).push(docDetail)
+          } else {
+            docsMap[d.document_type] = docDetail
+          }
         })
+
+        // Sort every multi-document array by uploaded_at DESC (newest first)
+        MULTI_DOCUMENT_TYPES.forEach((type) => {
+          if (docsMap[type] && Array.isArray(docsMap[type])) {
+            (docsMap[type] as UploadedDocDetails[]).sort(
+              (a, b) => new Date(b.uploaded_at).getTime() - new Date(a.uploaded_at).getTime()
+            )
+          }
+        })
+
         setUploadedDocs(docsMap)
       } else {
         console.error('Failed to fetch documents via API:', docsResult.error)
@@ -143,7 +174,8 @@ export function CandidateDocuments() {
 
   // Trigger hidden file picker
   const triggerFileInput = (docType: string) => {
-    if (uploadedDocs[docType]) {
+    const isMulti = MULTI_DOCUMENT_TYPES.includes(docType)
+    if (!isMulti && uploadedDocs[docType]) {
       const proceed = window.confirm("Replacing this document will permanently remove the currently active document. Continue?");
       if (!proceed) return;
     }
@@ -180,6 +212,26 @@ export function CandidateDocuments() {
       const formData = new FormData()
       formData.append('file', file)
       formData.append('document_type', docType)
+
+      if (docType === 'PROFILE_PHOTO') {
+        setValidatingPhoto(true)
+        try {
+          const validation = await validateProfilePhoto(file)
+          if (!validation.faceDetected) {
+            if (validation.faceCount === 0) {
+              throw new Error('Face validation failed: No face detected in the photo. Please select a clear profile photo.')
+            } else {
+              throw new Error(`Face validation failed: Multiple faces (${validation.faceCount}) detected. Please select a photo containing only yourself.`)
+            }
+          }
+          if (validation.imageQuality === 'LOW') {
+            throw new Error('Face validation failed: Face features are not clearly visible. Please select a clearer, higher-quality photo.')
+          }
+          formData.append('validation_result', JSON.stringify(validation))
+        } finally {
+          setValidatingPhoto(false)
+        }
+      }
 
       const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
       console.log('>>> [FRONTEND DOCUMENT UPLOAD] Sending request...')
@@ -259,7 +311,12 @@ export function CandidateDocuments() {
       // Remove the deleted document from the local state
       setUploadedDocs((prev) => {
         const next = { ...prev }
-        delete next[docType]
+        const val = prev[docType]
+        if (Array.isArray(val)) {
+          next[docType] = val.filter((d) => d.id !== docId)
+        } else {
+          delete next[docType]
+        }
         return next
       })
 
@@ -270,6 +327,48 @@ export function CandidateDocuments() {
       setUploadError(err.message || 'An error occurred during file deletion.')
     }
   }
+
+
+
+  const formatUploadDate = (dateStr: string) => {
+    const date = new Date(dateStr)
+    const day = date.getDate()
+    const month = date.toLocaleDateString('en-US', { month: 'short' })
+    const year = date.getFullYear()
+    return `${day} ${month} ${year}`
+  }
+
+  const getMultiHeaderLabel = (key: string) => {
+    switch (key) {
+      case 'CERTIFICATE':
+        return 'CERTIFICATES'
+      case 'INTERNSHIP_CERTIFICATE':
+        return 'INTERNSHIP CERTIFICATES'
+      case 'TRAINING_CERTIFICATE':
+        return 'TRAINING CERTIFICATES'
+      case 'OTHER_DOCUMENT':
+        return 'OTHER DOCUMENTS'
+      default:
+        return key.replace('_', ' ')
+    }
+  }
+
+  const getAddButtonText = (key: string) => {
+    switch (key) {
+      case 'CERTIFICATE':
+        return 'certificate'
+      case 'INTERNSHIP_CERTIFICATE':
+        return 'internship certificate'
+      case 'TRAINING_CERTIFICATE':
+        return 'training certificate'
+      case 'OTHER_DOCUMENT':
+        return 'other document'
+      default:
+        return 'document'
+    }
+  }
+
+
 
   const getDocIcon = (type: string) => {
     switch (type) {
@@ -367,7 +466,7 @@ export function CandidateDocuments() {
       items: [
         { name: 'Internship Certificate', key: 'INTERNSHIP_CERTIFICATE' },
         { name: 'Training Certificate', key: 'TRAINING_CERTIFICATE' },
-        { name: 'Other Documents', key: 'OTHER' }
+        { name: 'Other Documents', key: 'OTHER_DOCUMENT' }
       ]
     }
   ]
@@ -477,98 +576,239 @@ export function CandidateDocuments() {
               <div style={styles.docsList}>
                 {category.items.map((doc) => {
                   const uploaded = uploadedDocs[doc.key]
-                  return (
-                    <div key={doc.key} style={styles.docRow}>
-                      <div style={styles.docInfo}>
-                        <div style={styles.iconWrapper}>{getDocIcon(doc.key)}</div>
-                        <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
-                          <span style={styles.docName}>{doc.name}</span>
-                          {uploaded ? (
-                            <div style={{ display: 'flex', flexDirection: 'column' }}>
-                              <div style={styles.docMetaRow}>
-                                <span style={{ fontWeight: 500 }}>
-                                  Filename: <span style={{ color: '#0f172a', fontWeight: 600 }}>{uploaded.file_name}</span>
-                                </span>
-                                <span style={styles.metaDivider}>•</span>
-                                <span style={{ fontWeight: 500 }}>
-                                  Upload Date: <span style={{ color: '#0f172a', fontWeight: 600 }}>{new Date(uploaded.uploaded_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}</span>
-                                </span>
-                                <span style={styles.metaDivider}>•</span>
-                                {renderStatusBadge(uploaded.verification_status)}
-                              </div>
-                              {uploaded.verification_status === 'REJECTED' && uploaded.validation_result?.reason && (
-                                <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#ef4444', fontWeight: 500 }}>
-                                  Rejection Reason: {uploaded.validation_result.reason}
-                                </div>
-                              )}
-                            </div>
-                          ) : (
-                            <div style={styles.docStatusWrapper}>
-                              <span style={styles.statusDot}></span>
-                              <span style={styles.statusLabel}>No document uploaded.</span>
-                            </div>
-                          )}
-                        </div>
-                      </div>
+                  const isMulti = MULTI_DOCUMENT_TYPES.includes(doc.key)
 
-                      <div style={styles.actionsGroup}>
-                        {uploaded ? (
-                          <>
-                            {uploaded.download_url ? (
-                              <a
-                                href={uploaded.download_url}
-                                target="_blank"
-                                rel="noreferrer"
-                                style={styles.viewBtnRow}
-                                title="View Document"
-                              >
-                                <Eye size={18} />
-                              </a>
-                            ) : (
-                              <button style={styles.disabledEyeBtn} disabled title="Loading download link">
-                                <Eye size={18} />
-                              </button>
-                            )}
+                  if (isMulti) {
+                    const uploadedList = Array.isArray(uploaded) ? (uploaded as UploadedDocDetails[]) : []
+                    const addBtnText = getAddButtonText(doc.key)
+                    const headerText = getMultiHeaderLabel(doc.key)
+
+                    const hasUploaded = uploadedList.length > 0
+
+                    return (
+                      <div key={doc.key} style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%', marginBottom: '16px' }}>
+                        {/* Section Header Wrapper with Add Button at Top Right */}
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '100%', marginBottom: '4px' }}>
+                          <div style={{ ...styles.subHeaderLabel, marginBottom: 0 }}>
+                            {headerText}
+                          </div>
+                          {hasUploaded && (
                             <button
                               onClick={() => triggerFileInput(doc.key)}
                               disabled={uploadingType !== null}
-                              style={styles.replaceBtnRow}
-                              title="Replace Document"
+                              style={uploadingType === doc.key ? styles.disabledBtn : styles.uploadBtnRow}
+                              title={`Add ${addBtnText}`}
                             >
                               {uploadingType === doc.key ? (
-                                <Loader2 size={18} className="spinner" style={{ color: '#94a3b8' }} />
+                                <>
+                                  <Loader2 size={12} className="spinner" style={{ color: '#4F5BD5' }} />
+                                  <span>Uploading...</span>
+                                </>
                               ) : (
-                                <Upload size={18} />
+                                <>
+                                  <span style={{ fontSize: '1.1rem', fontWeight: 'bold', marginRight: '4px' }}>+</span>
+                                  <span>Add {addBtnText}</span>
+                                </>
                               )}
                             </button>
-                            <button
-                              onClick={() => handleDelete(uploaded.id, doc.key)}
-                              style={styles.deleteBtnRow}
-                              title="Delete Document"
-                            >
-                              <Trash2 size={18} />
-                            </button>
-                          </>
+                          )}
+                        </div>
+
+                        {/* List of Uploaded Document Cards */}
+                        {uploadedList.length === 0 ? (
+                          <div style={styles.docRow}>
+                            <div style={styles.docInfo}>
+                              <div style={styles.iconWrapper}>{getDocIcon(doc.key)}</div>
+                              <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
+                                <span style={styles.docName}>{doc.name}</span>
+                                <div style={styles.docStatusWrapper}>
+                                  <span style={styles.statusDot}></span>
+                                  <span style={styles.statusLabel}>
+                                    {uploadingType === doc.key
+                                      ? 'Uploading...'
+                                      : 'No document uploaded.'}
+                                  </span>
+                                </div>
+                              </div>
+                            </div>
+                            <div style={styles.actionsGroup}>
+                              <button
+                                onClick={() => triggerFileInput(doc.key)}
+                                disabled={uploadingType !== null}
+                                style={uploadingType === doc.key ? styles.disabledBtn : styles.uploadBtnRow}
+                                title="Upload Document"
+                              >
+                                {uploadingType === doc.key ? (
+                                  <>
+                                    <Loader2 size={14} className="spinner" style={{ color: '#4F5BD5' }} />
+                                    <span>Uploading...</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Upload size={14} />
+                                    <span>Upload</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </div>
                         ) : (
-                          <button
-                            onClick={() => triggerFileInput(doc.key)}
-                            disabled={uploadingType !== null}
-                            style={uploadingType === doc.key ? styles.disabledBtn : styles.uploadBtnRow}
-                            title="Upload Document"
-                          >
-                            {uploadingType === doc.key ? (
-                              <>
-                                <Loader2 size={14} className="spinner" style={{ color: '#94a3b8' }} />
-                                <span>Uploading...</span>
-                              </>
-                            ) : (
-                              <>
-                                <Upload size={14} />
-                                <span>Upload</span>
-                              </>
-                            )}
-                          </button>
+                          uploadedList.map((item) => {
+                            // Strip file extension to display as clean card title
+                            const cleanTitle = item.file_name.substring(0, item.file_name.lastIndexOf('.')) || item.file_name
+                            return (
+                              <div key={item.id} style={styles.docRow}>
+                                <div style={styles.docInfo}>
+                                  <div style={styles.iconWrapper}>{getDocIcon(doc.key)}</div>
+                                  <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
+                                    {/* Main title: clean filename */}
+                                    <span style={styles.docName}>{cleanTitle}</span>
+                                    {/* Subtitle: Uploaded 5 Jul 2026 • Pending */}
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '6px', fontSize: '0.8rem', color: '#64748b' }}>
+                                      <span>Uploaded {formatUploadDate(item.uploaded_at)}</span>
+                                      <span style={styles.metaDivider}>•</span>
+                                      {renderStatusBadge(item.verification_status)}
+                                    </div>
+                                    {item.verification_status === 'REJECTED' && item.validation_result?.reason && (
+                                      <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#ef4444', fontWeight: 500 }}>
+                                        Rejection Reason: {item.validation_result.reason}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div style={styles.actionsGroup}>
+                                  {item.download_url ? (
+                                    <>
+                                      <button
+                                        type="button"
+                                        onClick={() => setPreviewDoc({ url: item.download_url!, name: item.file_name })}
+                                        style={styles.actionBtnOutline}
+                                        title="View Document"
+                                      >
+                                        <Eye size={18} />
+                                      </button>
+                                    </>
+                                  ) : (
+                                    <button style={styles.disabledActionBtnOutline} disabled title="Loading download link">
+                                      <Eye size={18} />
+                                    </button>
+                                  )}
+                                  <button
+                                    onClick={() => handleDelete(item.id, doc.key)}
+                                    style={styles.deleteBtnRow}
+                                    title="Delete Document"
+                                  >
+                                    <Trash2 size={18} />
+                                  </button>
+                                </div>
+                              </div>
+                            )
+                          })
                         )}
+                      </div>
+                    )
+                  }
+
+                  const singleUploaded = !Array.isArray(uploaded) ? (uploaded as UploadedDocDetails | undefined) : undefined
+                  return (
+                    <div key={doc.key} style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%', marginBottom: '16px' }}>
+
+                      <div style={styles.docRow}>
+                        <div style={styles.docInfo}>
+                          <div style={styles.iconWrapper}>{getDocIcon(doc.key)}</div>
+                          <div style={{ display: 'flex', flexDirection: 'column', textAlign: 'left' }}>
+                            <span style={styles.docName}>{doc.name}</span>
+                            {singleUploaded ? (
+                              <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                <div style={styles.docMetaRow}>
+                                  <span style={{ fontWeight: 500 }}>
+                                    Filename: <span style={{ color: '#0f172a', fontWeight: 600 }}>{singleUploaded.file_name}</span>
+                                  </span>
+                                  <span style={styles.metaDivider}>•</span>
+                                  <span style={{ fontWeight: 500 }}>
+                                    Upload Date: <span style={{ color: '#0f172a', fontWeight: 600 }}>{new Date(singleUploaded.uploaded_at).toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' })}</span>
+                                  </span>
+                                  <span style={styles.metaDivider}>•</span>
+                                  {renderStatusBadge(singleUploaded.verification_status)}
+                                </div>
+                                {singleUploaded.verification_status === 'REJECTED' && singleUploaded.validation_result?.reason && (
+                                  <div style={{ marginTop: '6px', fontSize: '0.8rem', color: '#ef4444', fontWeight: 500 }}>
+                                    Rejection Reason: {singleUploaded.validation_result.reason}
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                               <div style={styles.docStatusWrapper}>
+                                 <span style={styles.statusDot}></span>
+                                 <span style={styles.statusLabel}>
+                                   {uploadingType === doc.key && validatingPhoto
+                                     ? 'Validating face using AI...'
+                                     : 'No document uploaded.'}
+                                 </span>
+                               </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div style={styles.actionsGroup}>
+                          {singleUploaded ? (
+                            <>
+                              {singleUploaded.download_url ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewDoc({ url: singleUploaded.download_url!, name: singleUploaded.file_name })}
+                                  style={styles.actionBtnOutline}
+                                  title="View Document"
+                                >
+                                  <Eye size={18} />
+                                </button>
+                              ) : (
+                                <button style={styles.disabledActionBtnOutline} disabled title="Loading download link">
+                                  <Eye size={18} />
+                                </button>
+                              )}
+                              <button
+                                onClick={() => triggerFileInput(doc.key)}
+                                disabled={uploadingType !== null}
+                                style={styles.replaceBtnRow}
+                                title="Replace Document"
+                              >
+                                {uploadingType === doc.key ? (
+                                  <Loader2 size={18} className="spinner" style={{ color: '#94a3b8' }} />
+                                ) : (
+                                  <Upload size={18} />
+                                )}
+                              </button>
+                              <button
+                                onClick={() => handleDelete(singleUploaded.id, doc.key)}
+                                style={styles.deleteBtnRow}
+                                title="Delete Document"
+                              >
+                                <Trash2 size={18} />
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              onClick={() => triggerFileInput(doc.key)}
+                              disabled={uploadingType !== null}
+                              style={uploadingType === doc.key ? styles.disabledBtn : styles.uploadBtnRow}
+                              title="Upload Document"
+                            >
+                              {uploadingType === doc.key ? (
+                                <>
+                                  <Loader2 size={14} className="spinner" style={{ color: '#94a3b8' }} />
+                                  <span>{validatingPhoto ? 'Validating...' : 'Uploading...'}</span>
+                                </>
+                              ) : (
+                                <>
+                                  <Upload size={14} />
+                                  <span>Upload</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </div>
                   )
@@ -578,6 +818,14 @@ export function CandidateDocuments() {
           ))}
         </div>
       </main>
+
+      {previewDoc && (
+        <DocumentPreviewModal
+          url={previewDoc.url}
+          fileName={previewDoc.name}
+          onClose={() => setPreviewDoc(null)}
+        />
+      )}
     </div>
   )
 }
@@ -1071,6 +1319,45 @@ const styles = {
     color: '#ef4444',
     cursor: 'pointer',
     transition: 'all 0.2s',
+    boxSizing: 'border-box' as const,
+  },
+  subHeaderLabel: {
+    fontSize: '0.75rem',
+    fontWeight: 700,
+    color: '#64748b',
+    textTransform: 'uppercase' as const,
+    letterSpacing: '0.05em',
+    marginBottom: '8px',
+    textAlign: 'left' as const,
+    fontFamily: "'Inter', sans-serif",
+  },
+
+  actionBtnOutline: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '36px',
+    height: '36px',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#ffffff',
+    color: '#334155',
+    cursor: 'pointer',
+    textDecoration: 'none',
+    transition: 'all 0.2s',
+    boxSizing: 'border-box' as const,
+  },
+  disabledActionBtnOutline: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: '36px',
+    height: '36px',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#f1f5f9',
+    color: '#94a3b8',
+    cursor: 'not-allowed',
     boxSizing: 'border-box' as const,
   }
 }

@@ -8,6 +8,14 @@ const crypto = require('crypto');
 const emailService = require('./services/emailService');
 const { generateResumePdf } = require('./services/resumeGenerator');
 
+const SINGLE_DOCUMENT_TYPES = [
+  'PROFILE_PHOTO',
+  'PASSPORT',
+  'PAN_CARD',
+  'OTHER_ID_PROOF',
+  'ACADEMIC_TRANSCRIPT'
+];
+
 const app = express();
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -567,6 +575,10 @@ app.post('/api/candidate/resume', requireAuth, upload.single('resume'), async (r
   console.log(">>> [API] POST /api/candidate/resume: Endpoint hit");
   const file = req.file;
 
+  if (file && file.originalname) {
+    file.originalname = Buffer.from(file.originalname, 'latin1').toString('utf8');
+  }
+
   if (!file) {
     console.error(">>> [API] POST /api/candidate/resume: No file uploaded");
     return res.status(400).json({ error: 'No file uploaded. Please upload a file with field name "resume".' });
@@ -715,7 +727,12 @@ app.post('/api/candidate/resume', requireAuth, upload.single('resume'), async (r
 app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), async (req, res) => {
   console.log(">>> [API] POST /api/candidate/document-upload: Endpoint hit");
   const file = req.file;
-  const { document_type } = req.body;
+
+  if (file && file.originalname) {
+    file.originalname = Buffer.from(file.originalname, 'latin1').toString('utf8');
+  }
+
+  const { document_type, validation_result } = req.body;
 
   console.log(`\n[DOCUMENT UPLOAD]\nUser: ${req.user ? req.user.email : 'Unknown'}\nFile: ${file ? file.originalname : 'No File'}\nDocument Type: ${document_type || 'No Type'}\n`);
 
@@ -738,7 +755,7 @@ app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), a
     'CERTIFICATE',
     'INTERNSHIP_CERTIFICATE',
     'TRAINING_CERTIFICATE',
-    'OTHER'
+    'OTHER_DOCUMENT'
   ];
 
   if (!allowedTypes.includes(document_type)) {
@@ -773,7 +790,16 @@ app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), a
     const cleanedFilename = file.originalname.replace(/[^a-zA-Z0-9.-]/g, '_');
     const storagePath = `candidate-documents/${candidateId}/${document_type.toLowerCase()}/${cleanedFilename}`;
 
-    // Find the currently active document of this type to support rollback reactivation
+    const isSingleDoc = SINGLE_DOCUMENT_TYPES.includes(document_type);
+
+    // Fetch existing documents of this type for deletion/deactivation later
+    const { data: previousDocs } = await supabase
+      .from('candidate_documents')
+      .select('id, file_url')
+      .eq('candidate_id', candidateId)
+      .eq('document_type', document_type);
+
+    // Find the currently active document of this type to support rollback reactivation (only for soft-deactivation flow)
     const { data: currentActive } = await supabase
       .from('candidate_documents')
       .select('id')
@@ -796,17 +822,43 @@ app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), a
       return res.status(500).json({ error: `Storage upload failed: ${uploadError.message}` });
     }
 
-    // Step 2: Deactivate previous documents of the same type
-    const { error: deactivateError } = await supabase
-      .from('candidate_documents')
-      .update({ is_active: false })
-      .eq('candidate_id', candidateId)
-      .eq('document_type', document_type);
+    // Step 2: Deactivate previous documents of the same type (only for single-document types)
+    if (isSingleDoc) {
+      const { error: deactivateError } = await supabase
+        .from('candidate_documents')
+        .update({ is_active: false })
+        .eq('candidate_id', candidateId)
+        .eq('document_type', document_type);
 
-    if (deactivateError) {
-      console.error(">>> [API] Deactivation failed:", deactivateError);
-      await supabase.storage.from('candidate-documents').remove([storagePath]);
-      return res.status(500).json({ error: `Failed to deactivate previous documents: ${deactivateError.message}` });
+      if (deactivateError) {
+        console.error(">>> [API] Deactivation failed:", deactivateError);
+        await supabase.storage.from('candidate-documents').remove([storagePath]);
+        return res.status(500).json({ error: `Failed to deactivate previous documents: ${deactivateError.message}` });
+      }
+    }
+
+    // Parse and enrich validation result for PROFILE_PHOTO if provided
+    let parsedResult = null;
+    if (validation_result) {
+      try {
+        const rawObj = typeof validation_result === 'string' ? JSON.parse(validation_result) : validation_result;
+        if (document_type === 'PROFILE_PHOTO') {
+          parsedResult = {
+            provider: "MediaPipe",
+            model: "blaze_face_short_range",
+            validatedAt: new Date().toISOString(),
+            faceDetected: rawObj.faceDetected ?? false,
+            faceCount: rawObj.faceCount ?? 0,
+            confidence: rawObj.confidence ?? 0,
+            faceVisible: rawObj.faceVisible ?? false,
+            imageQuality: rawObj.imageQuality ?? "LOW"
+          };
+        } else {
+          parsedResult = rawObj;
+        }
+      } catch (e) {
+        console.error(">>> [API] Failed to parse validation_result:", e);
+      }
     }
 
     // Step 3: Insert record into database
@@ -818,8 +870,13 @@ app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), a
       requires_ai: false,
       ai_status: 'NOT_REQUIRED',
       is_active: true,
-      uploaded_at: new Date().toISOString()
+      uploaded_at: new Date().toISOString(),
+      verification_status: 'PENDING',
+      validation_result: parsedResult,
+      resume_source: null // Explicitly null to prevent triggering unique_active_resume_per_candidate
     };
+
+    console.log("candidate_documents insert payload:", insertPayload);
 
     const { data: docRecord, error: insertError } = await supabase
       .from('candidate_documents')
@@ -840,6 +897,55 @@ app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), a
       }
       await supabase.storage.from('candidate-documents').remove([storagePath]);
       return res.status(500).json({ error: `Database logging failed: ${errMsg}` });
+    }
+
+    // For single-document types, permanently delete previous records from storage first, then database
+    console.log(">>> [DEBUG] isSingleDoc:", isSingleDoc, "previousDocs:", previousDocs);
+    if (isSingleDoc && previousDocs && previousDocs.length > 0) {
+      for (const oldDoc of previousDocs) {
+        // Defensive check: Do not delete the newly created document
+        if (oldDoc.id === docRecord.id) {
+          console.log(`>>> [DEBUG] Skipping deletion for new document record: ID ${oldDoc.id}`);
+          continue;
+        }
+
+        // Only delete from storage if the file path is different from the newly uploaded storagePath.
+        // If they are the same (same filename), the new file has already overwritten the old one in storage.
+        if (oldDoc.file_url !== storagePath) {
+          console.log(`>>> [DEBUG] Deleting previous single-document file from storage: "${oldDoc.file_url}"`);
+          const { data: delStorageData, error: storageDelError } = await supabase.storage
+            .from('candidate-documents')
+            .remove([oldDoc.file_url]);
+
+          console.log(">>> [DEBUG] Storage delete result:", { data: delStorageData, error: storageDelError });
+
+          if (storageDelError) {
+            console.error(`>>> [API] Failed to delete old file "${oldDoc.file_url}" from storage:`, storageDelError);
+            // If storage deletion fails, keep the database record intact to prevent inconsistent state
+            continue;
+          }
+
+          // Wait! Let's check: does storage remove return an empty array if file wasn't found or failed to delete?
+          // Let's print if data is empty as well
+          if (!delStorageData || delStorageData.length === 0) {
+            console.warn(`>>> [DEBUG] Storage delete returned empty data array for "${oldDoc.file_url}". Storage might not have deleted the file.`);
+          }
+        } else {
+          console.log(`>>> [DEBUG] Skipping storage delete for "${oldDoc.file_url}" as it matches the new file path (already overwritten by upsert).`);
+        }
+
+        console.log(`>>> [DEBUG] Deleting previous single-document record from database: ID ${oldDoc.id}`);
+        const { error: dbDelError } = await supabase
+          .from('candidate_documents')
+          .delete()
+          .eq('id', oldDoc.id);
+
+        console.log(">>> [DEBUG] Database delete result:", { error: dbDelError });
+
+        if (dbDelError) {
+          console.error(`>>> [API] Failed to delete old database record for ID ${oldDoc.id}:`, dbDelError);
+        }
+      }
     }
 
     // Generate signed URL
