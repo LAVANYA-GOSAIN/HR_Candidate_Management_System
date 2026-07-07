@@ -113,6 +113,57 @@ def extract_face_embedding(face) -> dict:
         "embedding": embedding
     }
 
+def calculate_cosine_similarity(embedding1, embedding2) -> dict:
+    """
+    Calculates the cosine similarity between two face embedding vectors.
+    """
+    # 1. Validation
+    if embedding1 is None or embedding2 is None:
+        logger.warning("One or both embeddings are None.")
+        return {
+            "success": False,
+            "error": "Invalid embedding supplied."
+        }
+    
+    if not isinstance(embedding1, np.ndarray) or not isinstance(embedding2, np.ndarray):
+        logger.warning("One or both embeddings are not NumPy arrays.")
+        return {
+            "success": False,
+            "error": "Invalid embedding supplied."
+        }
+    
+    if embedding1.shape != embedding2.shape:
+        logger.warning(f"Shape mismatch: {embedding1.shape} vs {embedding2.shape}.")
+        return {
+            "success": False,
+            "error": "Invalid embedding supplied."
+        }
+    
+    # 2. Calculation
+    try:
+        norm1 = np.linalg.norm(embedding1)
+        norm2 = np.linalg.norm(embedding2)
+        if norm1 == 0 or norm2 == 0:
+            logger.warning("One or both embeddings have a zero norm.")
+            return {
+                "success": False,
+                "error": "Invalid embedding supplied."
+            }
+        
+        dot_product = np.dot(embedding1, embedding2)
+        similarity = float(dot_product / (norm1 * norm2))
+        
+        return {
+            "success": True,
+            "similarity": similarity
+        }
+    except Exception as e:
+        logger.error(f"Error calculating cosine similarity: {e}")
+        return {
+            "success": False,
+            "error": "Invalid embedding supplied."
+        }
+
 def match_faces(profile_photo_url: str, document_url: str) -> dict:
     """
     Placeholder function for face matching.
