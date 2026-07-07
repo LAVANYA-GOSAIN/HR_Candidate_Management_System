@@ -68,6 +68,51 @@ def download_image(url: str):
 
     return None
 
+def detect_single_face(image, image_type="image") -> dict:
+    """
+    Detects faces in the given image using InsightFace and validates that exactly one face is present.
+    """
+    logger.info(f"Detecting faces in {image_type}...")
+    model = get_face_model()
+    faces = model.get(image)
+    
+    num_faces = len(faces)
+    if num_faces == 0:
+        logger.warning(f"No face detected in {image_type}.")
+        return {
+            "success": False,
+            "error": f"No face detected in {image_type}."
+        }
+    elif num_faces > 1:
+        logger.warning(f"Multiple faces detected in {image_type}: {num_faces} faces found.")
+        return {
+            "success": False,
+            "error": f"Multiple faces detected in {image_type}."
+        }
+    
+    logger.info(f"Exactly one face detected in {image_type}.")
+    return {
+        "success": True,
+        "face": faces[0]
+    }
+
+def extract_face_embedding(face) -> dict:
+    """
+    Extracts the face embedding from the Face object returned by detect_single_face().
+    """
+    embedding = getattr(face, "embedding", None)
+    if embedding is None:
+        logger.warning("Face embedding is missing or None.")
+        return {
+            "success": False,
+            "error": "Face embedding could not be extracted."
+        }
+    
+    return {
+        "success": True,
+        "embedding": embedding
+    }
+
 def match_faces(profile_photo_url: str, document_url: str) -> dict:
     """
     Placeholder function for face matching.
@@ -76,4 +121,5 @@ def match_faces(profile_photo_url: str, document_url: str) -> dict:
         "success": True,
         "message": "Face matching logic placeholder executed."
     }
+
 
