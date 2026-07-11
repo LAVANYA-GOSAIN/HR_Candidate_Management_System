@@ -37,3 +37,10 @@ lerna-debug.log*
 
 # OS files
 .DS_Store
+
+__pycache__/
+*.pyc
+
+hr-ai-service/artifacts/
+
+hr-ai-service/__pycache__/

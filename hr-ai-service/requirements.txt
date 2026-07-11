@@ -1,9 +1,13 @@
 fastapi
 uvicorn
 pydantic
-insightface
+insightface==1.0.1
 onnxruntime
 opencv-python
 numpy
 pillow
 requests
+paddlepaddle==3.3.1
+paddleocr==3.7.0
+mrz==0.6.2
+
