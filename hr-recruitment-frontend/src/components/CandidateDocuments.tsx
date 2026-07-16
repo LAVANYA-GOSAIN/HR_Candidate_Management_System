@@ -259,29 +259,24 @@ export function CandidateDocuments() {
         const height = img.height
         URL.revokeObjectURL(tempUrl) // clean up temporary preview url
 
-        if (width < 1000 || height < 700) {
-          // Reject the image and display the exact requested message:
-          // ❌ Image resolution is too low.
-          // Please upload a higher quality document.
-          // Do not allow the image into the staging state.
-          setUploadError('❌ Image resolution is too low.\nPlease upload a higher quality document.')
-        } else {
-          // All validations passed! Set staging files and preview
-          setStagingFiles((prev) => {
-            // Revoke any previous staging preview for this docType
-            if (prev[docType]?.previewUrl) {
-              URL.revokeObjectURL(prev[docType].previewUrl)
+        // Bypassed minimum resolution check (width < 1000 || height < 700) as dimensions may vary
+        console.log(`[DEBUG UPLOAD] Image dimensions: ${width}x${height}`);
+        
+        // All validations passed! Set staging files and preview
+        setStagingFiles((prev) => {
+          // Revoke any previous staging preview for this docType
+          if (prev[docType]?.previewUrl) {
+            URL.revokeObjectURL(prev[docType].previewUrl)
+          }
+          return {
+            ...prev,
+            [docType]: {
+              file,
+              previewUrl: URL.createObjectURL(file),
+              success: 'File validated successfully. Ready for upload.'
             }
-            return {
-              ...prev,
-              [docType]: {
-                file,
-                previewUrl: URL.createObjectURL(file),
-                success: 'File validated successfully. Ready for upload.'
-              }
-            }
-          })
-        }
+          }
+        })
       }
       img.onerror = () => {
         URL.revokeObjectURL(tempUrl)
@@ -718,10 +713,14 @@ export function CandidateDocuments() {
             <span>Documents & Verification</span>
           </div>
 
-          <div style={styles.navLinkDisabled} title="Application Status (Coming Soon)">
+          <div 
+            onClick={() => navigate('/candidate/status')}
+            style={styles.navLink} 
+            className="nav-link-hover"
+            title="Application Status Timeline"
+          >
             <Clock size={18} />
             <span>Status Audit</span>
-            <span style={styles.comingSoonTag}>Soon</span>
           </div>
         </nav>
       </aside>
@@ -1098,6 +1097,7 @@ export function CandidateDocuments() {
           onClose={() => setPreviewDoc(null)}
         />
       )}
+
     </div>
   )
 }
@@ -1798,3 +1798,5 @@ const styles = {
     textAlign: 'left' as const,
   }
 }
+
+

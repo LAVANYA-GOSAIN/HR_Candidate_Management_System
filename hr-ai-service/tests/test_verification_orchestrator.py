@@ -19,8 +19,7 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 # Constants for candidate 7c77a26f-150d-46c9-85de-dbad56fcdeff
-PASSPORT_REL_PATH = "candidate-documents/7c77a26f-150d-46c9-85de-dbad56fcdeff/passport/passport.jpg"
-PROFILE_REL_PATH = "candidate-documents/7c77a26f-150d-46c9-85de-dbad56fcdeff/profile_photo/profile.jpg"
+CANDIDATE_ID = "7c77a26f-150d-46c9-85de-dbad56fcdeff"
 
 def load_supabase_credentials():
     base_dir = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +43,32 @@ def load_supabase_credentials():
     except Exception as e:
         logger.warning(f"Failed to read backend .env: {e}")
     return supabase_url, supabase_secret
+
+def get_active_document_paths(candidate_id: str) -> Tuple[Optional[str], Optional[str]]:
+    url, secret = load_supabase_credentials()
+    if not url or not secret:
+        return None, None
+    headers = {
+        "apikey": secret,
+        "Authorization": f"Bearer {secret}",
+        "Content-Type": "application/json"
+    }
+    query_url = f"{url}/rest/v1/candidate_documents?candidate_id=eq.{candidate_id}&is_active=eq.true"
+    try:
+        res = requests.get(query_url, headers=headers, timeout=10)
+        if res.ok:
+            docs = res.json()
+            passport_path = None
+            profile_path = None
+            for doc in docs:
+                if doc.get("document_type") == "PASSPORT":
+                    passport_path = doc.get("file_url")
+                elif doc.get("document_type") == "PROFILE_PHOTO":
+                    profile_path = doc.get("file_url")
+            return passport_path, profile_path
+    except Exception as e:
+        logger.warning(f"Failed to query active document paths from database: {e}")
+    return None, None
 
 def get_fresh_signed_url(relative_path: str) -> Optional[str]:
     url, secret = load_supabase_credentials()
@@ -111,8 +136,17 @@ class TestVerificationOrchestrator(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         print("\n>>> Setting up Verification Orchestrator Test Class...")
-        passport_url = get_fresh_signed_url(PASSPORT_REL_PATH)
-        profile_url = get_fresh_signed_url(PROFILE_REL_PATH)
+        passport_rel, profile_rel = get_active_document_paths(CANDIDATE_ID)
+        
+        if not passport_rel or not profile_rel:
+            print(f">>> FAILURE: Could not query active passport/profile document records for candidate {CANDIDATE_ID} in database.")
+            sys.exit(1)
+            
+        print(f">>> Found active passport path: {passport_rel}")
+        print(f">>> Found active profile path: {profile_rel}")
+        
+        passport_url = get_fresh_signed_url(passport_rel)
+        profile_url = get_fresh_signed_url(profile_rel)
 
         if not passport_url or not profile_url:
             print(">>> FAILURE: Could not obtain signed URLs from Supabase.")
@@ -191,8 +225,8 @@ class TestVerificationOrchestrator(unittest.TestCase):
             result: OrchestratorResponse = verify_candidate_documents(self.passport_img, self.same_person_selfie)
             
             self.assertTrue(result["success"])
-            # Status should be PARTIALLY_VERIFIED because Face Verification succeeded/matched, but OCR failed
-            self.assertEqual(result["status"], "PARTIALLY_VERIFIED")
+            # Status should be VERIFIED_WITH_WARNINGS because Face Verification succeeded/matched, but OCR failed
+            self.assertEqual(result["status"], "VERIFIED_WITH_WARNINGS")
             self.assertEqual(result["overallConfidence"], "LOW")
             self.assertFalse(result["summary"]["ocrPassed"])
             self.assertFalse(result["summary"]["mrzPassed"])
@@ -224,7 +258,8 @@ class TestVerificationOrchestrator(unittest.TestCase):
             result: OrchestratorResponse = verify_candidate_documents(self.passport_img, self.same_person_selfie)
             
             self.assertTrue(result["success"])
-            self.assertEqual(result["status"], "PARTIALLY_VERIFIED")
+            self.assertEqual(result["status"], "VERIFIED_WITH_WARNINGS")
+            self.assertEqual(result["overallConfidence"], "MEDIUM")
             self.assertTrue(result["summary"]["ocrPassed"])
             self.assertFalse(result["summary"]["mrzPassed"])
             self.assertTrue(result["summary"]["faceMatched"])
@@ -244,7 +279,8 @@ class TestVerificationOrchestrator(unittest.TestCase):
         result: OrchestratorResponse = verify_candidate_documents(self.passport_img, self.different_person_img)
         
         self.assertTrue(result["success"])
-        self.assertEqual(result["status"], "PARTIALLY_VERIFIED")
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["overallConfidence"], "NONE")
         self.assertTrue(result["summary"]["ocrPassed"])
         self.assertTrue(result["summary"]["mrzPassed"])
         self.assertFalse(result["summary"]["faceMatched"])
@@ -263,7 +299,8 @@ class TestVerificationOrchestrator(unittest.TestCase):
         result: OrchestratorResponse = verify_candidate_documents(self.passport_img, None)
         
         self.assertTrue(result["success"])
-        self.assertEqual(result["status"], "PARTIALLY_VERIFIED")
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["overallConfidence"], "NONE")
         self.assertTrue(result["summary"]["ocrPassed"])
         self.assertTrue(result["summary"]["mrzPassed"])
         self.assertFalse(result["summary"]["faceMatched"])
@@ -308,9 +345,10 @@ class TestVerificationOrchestrator(unittest.TestCase):
         empty_img = np.empty((0, 0, 3), dtype=np.uint8)
         result: OrchestratorResponse = verify_candidate_documents(self.passport_img, empty_img)
         
-        # OCR and MRZ succeed, but Face Verification fails -> status is PARTIALLY_VERIFIED
+        # OCR and MRZ succeed, but Face Verification fails -> status is FAILED
         self.assertTrue(result["success"])
-        self.assertEqual(result["status"], "PARTIALLY_VERIFIED")
+        self.assertEqual(result["status"], "FAILED")
+        self.assertEqual(result["overallConfidence"], "NONE")
         self.assertTrue(result["summary"]["ocrPassed"])
         self.assertTrue(result["summary"]["mrzPassed"])
         self.assertFalse(result["summary"]["faceMatched"])

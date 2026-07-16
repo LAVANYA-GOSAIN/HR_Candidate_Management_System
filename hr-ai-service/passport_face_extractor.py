@@ -13,6 +13,13 @@ PHOTO_X_MAX_RATIO = 0.5
 PHOTO_Y_MIN_RATIO = 0.1
 PHOTO_Y_MAX_RATIO = 0.9
 
+# Configurable face selection strategy when multiple faces are detected:
+# "LARGEST" - Selects the absolute largest detected bounding box area
+# "LEFTMOST" - Selects the left-most detected bounding box (based on x1 coordinate)
+# "LARGEST_LEFTMOST" - Selects the left-most face among those with areas similar to the maximum area (within 25% margin)
+# "RIGHTMOST" - Selects the right-most face among those with similar areas
+PASSPORT_FACE_SELECTION = "LARGEST_LEFTMOST"
+
 @dataclass
 class PassportFaceExtractionResult:
     success: bool
@@ -122,15 +129,31 @@ def extract_primary_passport_face(passport_image: Optional[np.ndarray]) -> Passp
             error="No valid face bounding box attributes found."
         )
 
+    # Print details of all detected faces
+    print(f">>> [DEBUG FACE EXTRACTION] Total detected faces in passport: {len(face_details)}")
+    for idx, d in enumerate(face_details):
+        print(f">>> [DEBUG FACE EXTRACTION] Face {idx}: bbox={d['bbox']}, area={d['area']}, conf={d['conf']:.4f}, inside_region={d['inside']}")
+
     # Heuristic selection priority:
-    # 1. Prefer faces inside the passport photo region (inside=True -> -1, inside=False -> 0)
-    # 2. Highest detection confidence
-    # 3. Largest bounding-box area as a tie-breaker
-    best_detail = min(face_details, key=lambda d: (
-        -1 if d["inside"] else 0,
-        -d["conf"],
-        -d["area"]
-    ))
+    # 1. Select the largest detected face by bounding-box area.
+    # 2. If areas are similar (within 25% of the max area), select the left-most face.
+    # 3. Reject hologram/watermark detections (preferring larger area / left-most).
+    max_area = max(d["area"] for d in face_details)
+    
+    if PASSPORT_FACE_SELECTION == "LARGEST":
+        best_detail = min(face_details, key=lambda d: -d["area"])
+    elif PASSPORT_FACE_SELECTION == "LEFTMOST":
+        best_detail = min(face_details, key=lambda d: (d["bbox"][0], -d["area"]))
+    elif PASSPORT_FACE_SELECTION == "RIGHTMOST":
+        best_detail = min(face_details, key=lambda d: (-d["bbox"][0], -d["area"]))
+    else: # "LARGEST_LEFTMOST" or default
+        best_detail = min(face_details, key=lambda d: (
+            0 if d["area"] >= 0.75 * max_area else 1,
+            d["bbox"][0], # Left-most coordinate (x1)
+            -d["area"]
+        ))
+
+    print(f">>> [DEBUG FACE EXTRACTION] Selected Face: bbox={best_detail['bbox']}, area={best_detail['area']}, conf={best_detail['conf']:.4f}")
 
     best_bbox = best_detail["bbox"]
     x1, y1, x2, y2 = best_bbox

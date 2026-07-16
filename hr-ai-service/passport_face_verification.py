@@ -46,6 +46,8 @@ def verify_face_match(passport_image: Optional[np.ndarray], selfie_image: Option
     Performs face matching between a passport image and a selfie image.
     Uses the extractor to locate the primary passport face and checks the selfie face.
     """
+    print(">>> [DEBUG FACE VERIFICATION] Starting Face Verification")
+    print(f">>> [DEBUG FACE VERIFICATION] Similarity match configuration: MATCH_THRESHOLD={MATCH_THRESHOLD}, STRONG_MATCH_THRESHOLD={STRONG_MATCH_THRESHOLD}")
     # 1. Base response templates and threshold dict
     thresholds_dict = {
         "match": MATCH_THRESHOLD,
@@ -93,6 +95,10 @@ def verify_face_match(passport_image: Optional[np.ndarray], selfie_image: Option
 
     # Validate that embedding exists for passport face
     passport_emb = passport_res.embedding
+    print(f">>> [DEBUG FACE VERIFICATION] Passport face detected: {passport_res.face_detected}")
+    print(f">>> [DEBUG FACE VERIFICATION] Passport total faces found: {passport_res.faces_detected_count}")
+    if passport_res.success and passport_emb is not None:
+        print(f">>> [DEBUG FACE VERIFICATION] Passport embedding shape: {passport_emb.shape}")
     if passport_emb is None:
         return fail_result(
             error_msg="Embedding is missing for the extracted passport face.",
@@ -115,6 +121,8 @@ def verify_face_match(passport_image: Optional[np.ndarray], selfie_image: Option
         )
 
     num_selfie_faces = len(selfie_faces) if selfie_faces is not None else 0
+    print(f">>> [DEBUG FACE VERIFICATION] Selfie face detected: {num_selfie_faces > 0}")
+    print(f">>> [DEBUG FACE VERIFICATION] Selfie total faces found: {num_selfie_faces}")
     if num_selfie_faces == 0:
         return fail_result(
             error_msg="No face detected in selfie image.",
@@ -187,11 +195,16 @@ def verify_face_match(passport_image: Optional[np.ndarray], selfie_image: Option
             selfie_conf=selfie_conf
         )
 
+    print(f">>> [DEBUG FACE VERIFICATION] Selfie embedding shape: {selfie_emb.shape}")
+
     # 5. Compute cosine similarity using L2-normalized embeddings
     similarity = compute_l2_normalized_cosine_similarity(passport_emb, selfie_emb)
 
     # 6. Determine match result and confidence level
     match = similarity >= MATCH_THRESHOLD
+    print(f">>> [DEBUG FACE VERIFICATION] Similarity score: {similarity}")
+    print(f">>> [DEBUG FACE VERIFICATION] Matching threshold used: {MATCH_THRESHOLD}")
+    print(f">>> [DEBUG FACE VERIFICATION] Final faceMatched decision: {match}")
     if similarity >= STRONG_MATCH_THRESHOLD:
         confidence = "HIGH"
     elif similarity >= MATCH_THRESHOLD:

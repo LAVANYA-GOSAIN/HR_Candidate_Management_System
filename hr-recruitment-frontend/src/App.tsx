@@ -9,6 +9,7 @@ import { InterviewerDashboard } from './components/InterviewerDashboard'
 import { CandidateDashboard } from './components/CandidateDashboard'
 import { CandidateProfile } from './components/CandidateProfile'
 import { CandidateDocuments } from './components/CandidateDocuments'
+import { CandidateStatusAudit } from './components/CandidateStatusAudit'
 import { CandidateRegisterPage } from './components/CandidateRegisterPage'
 import { ForgotPasswordPage } from './components/ForgotPasswordPage'
 import { ResetPasswordPage } from './components/ResetPasswordPage'
@@ -184,6 +185,16 @@ function App() {
           element={
             user && upperRole === USER_ROLES.CANDIDATE ? (
               <CandidateDocuments />
+            ) : (
+              <Navigate to="/" replace />
+            )
+          }
+        />
+        <Route
+          path="/candidate/status"
+          element={
+            user && upperRole === USER_ROLES.CANDIDATE ? (
+              <CandidateStatusAudit />
             ) : (
               <Navigate to="/" replace />
             )

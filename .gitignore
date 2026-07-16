@@ -44,3 +44,4 @@ __pycache__/
 hr-ai-service/artifacts/
 
 hr-ai-service/__pycache__/
+.agents/

@@ -35,6 +35,7 @@ class FaceVerificationDict(TypedDict):
     match: bool
     similarity: float
     confidence: str
+    threshold: float
     error: Optional[str]
 
 class SummaryDict(TypedDict):
@@ -44,12 +45,13 @@ class SummaryDict(TypedDict):
 
 class OrchestratorResponse(TypedDict):
     success: bool
-    status: str  # "VERIFIED" | "PARTIALLY_VERIFIED" | "FAILED"
+    status: str  # "VERIFIED" | "VERIFIED_WITH_WARNINGS" | "FAILED"
     overallConfidence: str  # "HIGH" | "MEDIUM" | "LOW"
     summary: SummaryDict
     ocr: PassportOCRDict
     mrz: MRZDict
     faceVerification: FaceVerificationDict
+    faceThreshold: float
     errors: List[str]
 
 def verify_candidate_documents(
@@ -93,6 +95,7 @@ def verify_candidate_documents(
         "match": False,
         "similarity": 0.0,
         "confidence": "LOW",
+        "threshold": 0.45,
         "error": None
     }
 
@@ -159,14 +162,24 @@ def verify_candidate_documents(
             errors_list.append("Face Verification failed: Selfie image is missing or invalid.")
         else:
             try:
+                logger.info(">>> [DEBUG ORCHESTRATOR] Face Verification function is being invoked.")
+                logger.info(f">>> [DEBUG ORCHESTRATOR] Checking if MRZ validation failed prior to Face Verification: MRZ validation passed = {mrz_success}")
+
                 face_out = verify_face_match(passport_image, selfie_image)
                 face_success = bool(face_out.success)
                 face_match = bool(face_out.match)
-                
+
+                logger.info(f">>> [DEBUG ORCHESTRATOR] Face verification execution status: success={face_success}")
+                logger.info(f">>> [DEBUG ORCHESTRATOR] Passport face detected: {face_out.passportFaceDetected}")
+                logger.info(f">>> [DEBUG ORCHESTRATOR] Selfie face detected: {face_out.selfieFaceDetected}")
+                logger.info(f">>> [DEBUG ORCHESTRATOR] InsightFace similarity score: {face_out.similarity}")
+                logger.info(f">>> [DEBUG ORCHESTRATOR] Face match decision: {face_match}")
+
                 face_res["success"] = face_success
                 face_res["match"] = face_match
                 face_res["similarity"] = face_out.similarity
                 face_res["confidence"] = face_out.confidence
+                face_res["threshold"] = face_out.thresholds.get("match", 0.45)
                 face_res["error"] = face_out.error
                 
                 if not face_success:
@@ -176,21 +189,25 @@ def verify_candidate_documents(
                 errors_list.append(f"Face Verification failed with unexpected error: {e}")
 
         # 4. Determine Verification Status & Confidence
-        # VERIFIED: OCR succeeded, MRZ succeeded, Face matched
-        # PARTIALLY_VERIFIED: At least one stage succeeded, but not all required stages passed
-        # FAILED: No stage could be completed successfully
-        any_stage_succeeded = ocr_success or mrz_success or face_success
-        all_stages_passed = ocr_success and mrz_success and face_success and face_match
+        # Face verification is the primary determinant:
+        # - VERIFIED: Face matched, and both OCR and MRZ succeeded.
+        # - VERIFIED_WITH_WARNINGS: Face matched, but OCR and/or MRZ failed.
+        # - FAILED: Face mismatched or face verification failed/not executed.
+        face_matched_successfully = face_success and face_match
         
-        if all_stages_passed:
-            status = "VERIFIED"
-            overall_confidence = face_res["confidence"]
-        elif any_stage_succeeded:
-            status = "PARTIALLY_VERIFIED"
-            overall_confidence = "LOW"
+        if face_matched_successfully:
+            if ocr_success and mrz_success:
+                status = "VERIFIED"
+                overall_confidence = "HIGH"
+            elif not ocr_success and not mrz_success:
+                status = "VERIFIED_WITH_WARNINGS"
+                overall_confidence = "LOW"
+            else:
+                status = "VERIFIED_WITH_WARNINGS"
+                overall_confidence = "MEDIUM"
         else:
             status = "FAILED"
-            overall_confidence = "LOW"
+            overall_confidence = "NONE"
 
         summary_res: SummaryDict = {
             "ocrPassed": ocr_success,
@@ -206,6 +223,7 @@ def verify_candidate_documents(
             "ocr": ocr_res,
             "mrz": mrz_res,
             "faceVerification": face_res,
+            "faceThreshold": face_res.get("threshold", 0.45),
             "errors": errors_list
         }
 

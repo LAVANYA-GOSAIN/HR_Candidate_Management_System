@@ -32,6 +32,16 @@ interface CandidateRecord {
   pan_number?: string
   status: string
   candidate_code: string
+  verificationStatus?: string
+  overallConfidence?: string
+  passportNumber?: string
+  verificationErrors?: string[]
+  lastVerificationTime?: string
+  verificationSummary?: {
+    ocrPassed: boolean
+    mrzPassed: boolean
+    faceMatched: boolean
+  }
 }
 
 interface ProfileFormValues {
@@ -164,12 +174,12 @@ export function CandidateProfile() {
         throw new Error(data.error || 'Failed to update profile.')
       }
 
-      setSuccessMessage('Profile updated successfully! Redirecting to dashboard...')
+      setSuccessMessage('Profile updated successfully! Redirecting to resume onboarding...')
       
-      // Auto redirect to dashboard after 2 seconds
+      // Auto redirect to resume onboarding after 1.5 seconds
       setTimeout(() => {
-        navigate('/candidate/dashboard')
-      }, 2000)
+        navigate('/candidate/dashboard', { state: { activeTab: 'documents' } })
+      }, 1500)
     } catch (err: any) {
       console.error('Error saving profile:', err)
       setSaveError(err.message || 'Failed to save profile changes.')
@@ -257,10 +267,14 @@ export function CandidateProfile() {
             <span>Documents & Verification</span>
           </div>
 
-          <div style={styles.navLinkDisabled} title="Application Status (Coming Soon)">
+          <div 
+            onClick={() => navigate('/candidate/status')}
+            style={styles.navLink} 
+            className="nav-link-hover"
+            title="Application Status Timeline"
+          >
             <Clock size={18} />
             <span>Status Audit</span>
-            <span style={styles.comingSoonTag}>Soon</span>
           </div>
         </nav>
       </aside>

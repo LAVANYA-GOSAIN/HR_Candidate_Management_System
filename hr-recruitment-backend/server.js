@@ -7,6 +7,8 @@ const { USER_ROLES, INVITATION_STATUS } = require('./constants');
 const crypto = require('crypto');
 const emailService = require('./services/emailService');
 const { generateResumePdf } = require('./services/resumeGenerator');
+const aiVerificationService = require('./services/aiVerificationService');
+const panVerificationService = require('./services/panVerificationService');
 
 const SINGLE_DOCUMENT_TYPES = [
   'PROFILE_PHOTO',
@@ -15,6 +17,11 @@ const SINGLE_DOCUMENT_TYPES = [
   'OTHER_ID_PROOF',
   'ACADEMIC_TRANSCRIPT'
 ];
+
+// AI face matching threshold configurations (runtime)
+const FACE_MATCH_THRESHOLD = 0.45;
+const PAN_FACE_MATCH_THRESHOLD = 0.45;
+
 
 const app = express();
 const upload = multer({
@@ -408,7 +415,7 @@ app.get('/api/candidate/profile', async (req, res) => {
       return res.status(404).json({ error: 'Candidate record not found for the logged-in user profile.' });
     }
 
-    return res.json(candidate);
+    return res.json(enrichCandidateResponse(candidate));
 
   } catch (err) {
     console.error("Profile fetch API error:", err);
@@ -508,7 +515,7 @@ app.put('/api/candidate/profile', async (req, res) => {
       return res.status(500).json({ error: 'Failed to update candidate record in database.' });
     }
 
-    return res.json({ success: true, message: 'Profile updated successfully!', candidate: updatedCandidate });
+    return res.json({ success: true, message: 'Profile updated successfully!', candidate: enrichCandidateResponse(updatedCandidate) });
 
   } catch (err) {
     console.error("Profile update API error:", err);
@@ -549,6 +556,71 @@ async function requireAuth(req, res, next) {
     console.error("Auth middleware error:", err);
     return res.status(500).json({ error: 'Internal server error during authentication.' });
   }
+}
+
+// Helper to enrich candidate object with camelCase verification fields for the frontend (Phase 4)
+function enrichCandidateResponse(candidate) {
+  if (!candidate) return null;
+
+  const faceSimilarity = typeof candidate.face_similarity === 'number' ? candidate.face_similarity : null;
+  const panFaceSimilarity = typeof candidate.pan_face_similarity === 'number' ? candidate.pan_face_similarity : null;
+
+  // Treat thresholds as runtime configuration constants
+  const faceMatchThreshold = FACE_MATCH_THRESHOLD;
+  const panFaceMatchThreshold = PAN_FACE_MATCH_THRESHOLD;
+
+  // Derive face confidence dynamically from similarity score
+  let faceConfidence = null;
+  if (faceSimilarity !== null) {
+    if (faceSimilarity >= 0.60) {
+      faceConfidence = 'HIGH';
+    } else if (faceSimilarity >= faceMatchThreshold) {
+      faceConfidence = 'MEDIUM';
+    } else {
+      faceConfidence = 'LOW';
+    }
+  }
+
+  // Derive PAN face confidence dynamically from similarity score
+  let panFaceConfidence = null;
+  if (panFaceSimilarity !== null) {
+    if (!candidate.pan_face_matched) {
+      panFaceConfidence = 'NONE';
+    } else if (panFaceSimilarity >= 0.60) {
+      panFaceConfidence = 'HIGH';
+    } else if (panFaceSimilarity >= panFaceMatchThreshold) {
+      panFaceConfidence = 'MEDIUM';
+    } else {
+      panFaceConfidence = 'LOW';
+    }
+  }
+
+  return {
+    ...candidate,
+    // Passport verification fields (symmetric with PAN fields)
+    verificationStatus:   candidate.verification_status  || 'UNVERIFIED',
+    overallConfidence:    candidate.overall_confidence   || null,
+    passportNumber:       candidate.passport_number      || null,
+    faceMatched:          !!candidate.face_matched,
+    faceConfidence:       faceConfidence,
+    faceSimilarity:       faceSimilarity,
+    faceMatchThreshold:   faceMatchThreshold,
+    verificationErrors:   candidate.verification_errors  || [],
+    lastVerificationTime: candidate.verification_timestamp || null,
+    verificationSummary: {
+      ocrPassed:   !!candidate.ocr_passed,
+      mrzPassed:   !!candidate.mrz_passed,
+      faceMatched: !!candidate.face_matched
+    },
+    // PAN card verification fields (symmetric with Passport fields)
+    panVerificationStatus:  candidate.pan_verification_status  || 'UNVERIFIED',
+    panFaceConfidence:      panFaceConfidence,
+    panFaceMatched:         !!candidate.pan_face_matched,
+    panFaceSimilarity:      panFaceSimilarity,
+    panFaceMatchThreshold:  panFaceMatchThreshold,
+    panVerificationErrors:  candidate.pan_verification_errors   || [],
+    panVerificationTime:    candidate.pan_verification_timestamp || null
+  };
 }
 
 // Helper to check candidate ownership
@@ -721,6 +793,131 @@ app.post('/api/candidate/resume', requireAuth, upload.single('resume'), async (r
     return res.status(500).json({ error: 'Server exception encountered during resume upload.' });
   }
 });
+
+// ---------------------------------------------------------------------------
+// Verification trigger helpers (called from the document-upload handler)
+// ---------------------------------------------------------------------------
+
+/**
+ * Triggers Passport + selfie face/OCR/MRZ verification for a candidate.
+ * @param {string}  candidateId       - Target candidate UUID
+ * @param {Buffer}  passportBuffer    - In-memory buffer for the passport image
+ * @param {string}  passportFilename  - Original filename of the passport
+ * @param {Buffer}  selfieBuffer      - In-memory buffer for the profile photo
+ * @param {string}  selfieFilename    - Original filename of the profile photo
+ */
+async function triggerPassportVerification(candidateId, passportBuffer, passportFilename, selfieBuffer, selfieFilename) {
+  try {
+    console.log(`>>> [PASSPORT PIPELINE] Invoking verifyCandidate for candidate: ${candidateId}`);
+    console.log(`>>> [PASSPORT PIPELINE] Passport: ${passportFilename} (${passportBuffer.length} bytes)`);
+    console.log(`>>> [PASSPORT PIPELINE] Selfie:   ${selfieFilename} (${selfieBuffer.length} bytes)`);
+
+    const aiResult = await aiVerificationService.verifyCandidate(
+      passportBuffer,
+      selfieBuffer,
+      passportFilename,
+      selfieFilename
+    );
+
+    console.log(`>>> [PASSPORT PIPELINE] Result: ${aiResult.status}`);
+
+    const candidateUpdates = {
+      verification_status:    aiResult.status,
+      overall_confidence:     aiResult.overallConfidence,
+      ocr_passed:             aiResult.summary.ocrPassed,
+      mrz_passed:             aiResult.summary.mrzPassed,
+      face_matched:           aiResult.summary.faceMatched,
+      face_similarity:        typeof aiResult.faceVerification?.similarity === 'number' ? aiResult.faceVerification.similarity : null,
+      verification_errors:    aiResult.errors || [],
+      verification_timestamp: new Date().toISOString()
+    };
+
+    if (aiResult.mrz && aiResult.mrz.passportNumber) {
+      candidateUpdates.passport_number = aiResult.mrz.passportNumber;
+    }
+
+    const { error: updateError } = await supabase
+      .from('candidates')
+      .update(candidateUpdates)
+      .eq('id', candidateId);
+
+    if (updateError) {
+      console.error(`>>> [PASSPORT PIPELINE] Failed to save result:`, updateError);
+    }
+
+  } catch (verifErr) {
+    console.error(`>>> [PASSPORT PIPELINE] Verification failed:`, verifErr.message);
+
+    const { error: fallbackError } = await supabase
+      .from('candidates')
+      .update({
+        verification_status:    'FAILED',
+        verification_errors:    [verifErr.message],
+        verification_timestamp: new Date().toISOString()
+      })
+      .eq('id', candidateId);
+
+    if (fallbackError) {
+      console.error(`>>> [PASSPORT PIPELINE] Failed to save FAILED fallback:`, fallbackError);
+    }
+  }
+}
+
+/**
+ * Triggers PAN card face verification for a candidate.
+ * @param {string}  candidateId      - Target candidate UUID
+ * @param {Buffer}  panBuffer        - In-memory buffer for the PAN card image
+ * @param {string}  panFilename      - Original filename of the PAN card
+ * @param {Buffer}  selfieBuffer     - In-memory buffer for the profile photo
+ * @param {string}  selfieFilename   - Original filename of the profile photo
+ */
+async function triggerPanVerification(candidateId, panBuffer, panFilename, selfieBuffer, selfieFilename) {
+  try {
+    console.log(`>>> [PAN PIPELINE] Invoking verifyPanFace for candidate: ${candidateId}`);
+    console.log(`>>> [PAN PIPELINE] PAN card: ${panFilename} (${panBuffer.length} bytes)`);
+    console.log(`>>> [PAN PIPELINE] Selfie:   ${selfieFilename} (${selfieBuffer.length} bytes)`);
+
+    const panResult = await panVerificationService.verifyPanFace(
+      panBuffer,
+      selfieBuffer,
+      panFilename,
+      selfieFilename
+    );
+
+    console.log(`>>> [PAN PIPELINE] Result: ${panResult.status}, faceMatched: ${panResult.faceMatched}, similarity: ${panResult.similarity}`);
+
+    const { error: panUpdateError } = await supabase
+      .from('candidates')
+      .update({
+        pan_verification_status:    panResult.status,
+        pan_face_matched:           panResult.faceMatched,
+        pan_face_similarity:        typeof panResult.similarity === 'number' ? panResult.similarity : null,
+        pan_verification_errors:    panResult.errors || [],
+        pan_verification_timestamp: new Date().toISOString()
+      })
+      .eq('id', candidateId);
+
+    if (panUpdateError) {
+      console.error(`>>> [PAN PIPELINE] Failed to save result:`, panUpdateError);
+    }
+
+  } catch (panErr) {
+    console.error(`>>> [PAN PIPELINE] Verification failed:`, panErr.message);
+
+    const { error: panFallbackError } = await supabase
+      .from('candidates')
+      .update({
+        pan_verification_status:    'FAILED',
+        pan_verification_errors:    [panErr.message],
+        pan_verification_timestamp: new Date().toISOString()
+      })
+      .eq('id', candidateId);
+
+    if (panFallbackError) {
+      console.error(`>>> [PAN PIPELINE] Failed to save FAILED fallback:`, panFallbackError);
+    }
+  }
+}
 
 // POST /api/candidate/document-upload
 // Upload any verification/identity/academic documents
@@ -945,6 +1142,80 @@ app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), a
         if (dbDelError) {
           console.error(`>>> [API] Failed to delete old database record for ID ${oldDoc.id}:`, dbDelError);
         }
+      }
+    }
+
+    // Trigger Passport verification if PASSPORT or PROFILE_PHOTO was just uploaded
+    if (document_type === 'PASSPORT' || document_type === 'PROFILE_PHOTO') {
+      const passportOtherType = document_type === 'PASSPORT' ? 'PROFILE_PHOTO' : 'PASSPORT';
+
+      console.log(`>>> [API] Checking for active ${passportOtherType} to trigger Passport verification...`);
+      const { data: passportOtherDoc, error: passportOtherDocError } = await supabase
+        .from('candidate_documents')
+        .select('*')
+        .eq('candidate_id', candidateId)
+        .eq('document_type', passportOtherType)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (passportOtherDoc && !passportOtherDocError) {
+        console.log(`>>> [API] Found active ${passportOtherType}. Triggering Passport verification...`);
+
+        const { data: passportDownloadData, error: passportDownloadError } = await supabase.storage
+          .from('candidate-documents')
+          .download(passportOtherDoc.file_url);
+
+        if (!passportDownloadError && passportDownloadData) {
+          const otherDocBuffer = Buffer.from(await passportDownloadData.arrayBuffer());
+
+          const passportBuffer   = document_type === 'PASSPORT'     ? file.buffer    : otherDocBuffer;
+          const selfieBuffer     = document_type === 'PROFILE_PHOTO' ? file.buffer   : otherDocBuffer;
+          const passportFilename = document_type === 'PASSPORT'     ? file.originalname : passportOtherDoc.file_name;
+          const selfieFilename   = document_type === 'PROFILE_PHOTO' ? file.originalname : passportOtherDoc.file_name;
+
+          await triggerPassportVerification(candidateId, passportBuffer, passportFilename, selfieBuffer, selfieFilename);
+        } else {
+          console.error(`>>> [API] Failed to download ${passportOtherType}:`, passportDownloadError?.message);
+        }
+      } else {
+        console.log(`>>> [API] Active ${passportOtherType} not found. Skipping Passport verification.`);
+      }
+    }
+
+    // Trigger PAN verification if PAN_CARD or PROFILE_PHOTO was just uploaded
+    if (document_type === 'PAN_CARD' || document_type === 'PROFILE_PHOTO') {
+      const panOtherType = document_type === 'PAN_CARD' ? 'PROFILE_PHOTO' : 'PAN_CARD';
+
+      console.log(`>>> [API] Checking for active ${panOtherType} to trigger PAN verification...`);
+      const { data: panOtherDoc, error: panOtherDocError } = await supabase
+        .from('candidate_documents')
+        .select('*')
+        .eq('candidate_id', candidateId)
+        .eq('document_type', panOtherType)
+        .eq('is_active', true)
+        .maybeSingle();
+
+      if (panOtherDoc && !panOtherDocError) {
+        console.log(`>>> [API] Found active ${panOtherType}. Triggering PAN verification...`);
+
+        const { data: panDownloadData, error: panDownloadError } = await supabase.storage
+          .from('candidate-documents')
+          .download(panOtherDoc.file_url);
+
+        if (!panDownloadError && panDownloadData) {
+          const panOtherBuffer = Buffer.from(await panDownloadData.arrayBuffer());
+
+          const panBuffer      = document_type === 'PAN_CARD'      ? file.buffer    : panOtherBuffer;
+          const panSelfie      = document_type === 'PROFILE_PHOTO' ? file.buffer    : panOtherBuffer;
+          const panFilename    = document_type === 'PAN_CARD'      ? file.originalname : panOtherDoc.file_name;
+          const selfieFilename = document_type === 'PROFILE_PHOTO' ? file.originalname : panOtherDoc.file_name;
+
+          await triggerPanVerification(candidateId, panBuffer, panFilename, panSelfie, selfieFilename);
+        } else {
+          console.error(`>>> [API] Failed to download ${panOtherType}:`, panDownloadError?.message);
+        }
+      } else {
+        console.log(`>>> [API] Active ${panOtherType} not found. Skipping PAN verification.`);
       }
     }
 
@@ -1292,7 +1563,7 @@ app.get('/api/candidate/resume-builder-data', requireAuth, async (req, res) => {
     // 1. Get candidate record matching candidate_user_id
     const { data: candidate, error: candidateError } = await supabase
       .from('candidates')
-      .select('id, first_name, middle_name, last_name, email, phone, address')
+      .select('id, first_name, middle_name, last_name, email, phone, address, resume_summary, resume_skills, resume_projects')
       .eq('candidate_user_id', req.profile.id)
       .maybeSingle();
 
@@ -1338,6 +1609,9 @@ app.get('/api/candidate/resume-builder-data', requireAuth, async (req, res) => {
         phone: candidate.phone,
         address: candidate.address
       },
+      summary: candidate.resume_summary || '',
+      skills: candidate.resume_skills || [],
+      projects: candidate.resume_projects || [],
       education: education || [],
       experience: experience || []
     });
@@ -1352,7 +1626,7 @@ app.get('/api/candidate/resume-builder-data', requireAuth, async (req, res) => {
 // Saves profile info, education list, and experience list
 app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => {
   try {
-    const { personalInfo, education = [], experience = [] } = req.body;
+    const { personalInfo, summary, skills = [], projects = [], education = [], experience = [] } = req.body;
 
     // 1. Get candidate record matching candidate_user_id
     const { data: candidate, error: candidateError } = await supabase
@@ -1369,17 +1643,24 @@ app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => 
 
     // 2. Update candidate profile in candidates table
     if (personalInfo) {
+      const updatePayload = {
+        first_name: personalInfo.first_name,
+        middle_name: personalInfo.middle_name,
+        last_name: personalInfo.last_name,
+        email: personalInfo.email,
+        phone: personalInfo.phone,
+        address: personalInfo.address,
+        updated_at: new Date().toISOString()
+      };
+
+      // Only set resume builder metadata if they are explicitly passed
+      if (summary !== undefined) updatePayload.resume_summary = summary;
+      if (skills !== undefined) updatePayload.resume_skills = skills;
+      if (projects !== undefined) updatePayload.resume_projects = projects;
+
       const { error: updateError } = await supabase
         .from('candidates')
-        .update({
-          first_name: personalInfo.first_name,
-          middle_name: personalInfo.middle_name,
-          last_name: personalInfo.last_name,
-          email: personalInfo.email,
-          phone: personalInfo.phone,
-          address: personalInfo.address,
-          updated_at: new Date().toISOString()
-        })
+        .update(updatePayload)
         .eq('id', candidateId);
 
       if (updateError) {
@@ -1388,20 +1669,40 @@ app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => 
       }
     }
 
+    console.log(">>> [BACKEND] Received POST /api/candidate/resume-builder-data");
+    console.log(">>> [BACKEND] req.body.personalInfo:", JSON.stringify(personalInfo, null, 2));
+    console.log(">>> [BACKEND] req.body.education:", JSON.stringify(education, null, 2));
+    console.log(">>> [BACKEND] req.body.experience:", JSON.stringify(experience, null, 2));
+
+    // Fetch DB state before transaction
+    const { data: dbEduBefore } = await supabase
+      .from('candidate_education')
+      .select('*')
+      .eq('candidate_id', candidateId);
+    console.log(">>> [BACKEND] candidate_education state BEFORE transaction:", JSON.stringify(dbEduBefore, null, 2));
+
+    const { data: dbExpBefore } = await supabase
+      .from('candidate_experience')
+      .select('*')
+      .eq('candidate_id', candidateId);
+    console.log(">>> [BACKEND] candidate_experience state BEFORE transaction:", JSON.stringify(dbExpBefore, null, 2));
+
     // 3. Synchronize education entries in candidate_education
     const { data: dbEdu, error: dbEduError } = await supabase
       .from('candidate_education')
       .select('id')
       .eq('candidate_id', candidateId);
 
+    const dbEduIds = dbEdu ? dbEdu.map(e => e.id) : [];
+
     if (dbEduError) {
       console.error("Error fetching current DB education list:", dbEduError);
     } else {
-      const dbEduIds = dbEdu.map(e => e.id);
       const incomingEduIds = education.map(e => e.id).filter(id => id && id.length === 36);
       const eduIdsToDelete = dbEduIds.filter(id => !incomingEduIds.includes(id));
 
       if (eduIdsToDelete.length > 0) {
+        console.log(">>> [BACKEND] Deleting candidate_education entries:", eduIdsToDelete);
         const { error: deleteEduError } = await supabase
           .from('candidate_education')
           .delete()
@@ -1423,7 +1724,10 @@ app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => 
         percentage: edu.percentage ? parseFloat(edu.percentage) : null
       };
 
-      if (edu.id && edu.id.length === 36) {
+      const isExisting = edu.id && dbEduIds.includes(edu.id);
+
+      if (isExisting) {
+        console.log(`>>> [BACKEND] Updating candidate_education entry id=${edu.id} with data:`, eduData);
         const { error: updateEduError } = await supabase
           .from('candidate_education')
           .update(eduData)
@@ -1431,6 +1735,10 @@ app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => 
 
         if (updateEduError) console.error("Error updating education entry:", edu.id, updateEduError);
       } else {
+        if (edu.id && edu.id.length === 36) {
+          eduData.id = edu.id;
+        }
+        console.log(">>> [BACKEND] Inserting new candidate_education entry with data:", eduData);
         const { error: insertEduError } = await supabase
           .from('candidate_education')
           .insert([eduData]);
@@ -1445,14 +1753,16 @@ app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => 
       .select('id')
       .eq('candidate_id', candidateId);
 
+    const dbExpIds = dbExp ? dbExp.map(e => e.id) : [];
+
     if (dbExpError) {
       console.error("Error fetching current DB experience list:", dbExpError);
     } else {
-      const dbExpIds = dbExp.map(e => e.id);
       const incomingExpIds = experience.map(e => e.id).filter(id => id && id.length === 36);
       const expIdsToDelete = dbExpIds.filter(id => !incomingExpIds.includes(id));
 
       if (expIdsToDelete.length > 0) {
+        console.log(">>> [BACKEND] Deleting candidate_experience entries:", expIdsToDelete);
         const { error: deleteExpError } = await supabase
           .from('candidate_experience')
           .delete()
@@ -1475,7 +1785,10 @@ app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => 
         responsibilities: exp.responsibilities
       };
 
-      if (exp.id && exp.id.length === 36) {
+      const isExisting = exp.id && dbExpIds.includes(exp.id);
+
+      if (isExisting) {
+        console.log(`>>> [BACKEND] Updating candidate_experience entry id=${exp.id} with data:`, expData);
         const { error: updateExpError } = await supabase
           .from('candidate_experience')
           .update(expData)
@@ -1483,6 +1796,10 @@ app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => 
 
         if (updateExpError) console.error("Error updating experience entry:", exp.id, updateExpError);
       } else {
+        if (exp.id && exp.id.length === 36) {
+          expData.id = exp.id;
+        }
+        console.log(">>> [BACKEND] Inserting new candidate_experience entry with data:", expData);
         const { error: insertExpError } = await supabase
           .from('candidate_experience')
           .insert([expData]);
@@ -1491,7 +1808,42 @@ app.post('/api/candidate/resume-builder-data', requireAuth, async (req, res) => 
       }
     }
 
-    return res.json({ success: true, message: 'Resume builder data saved successfully.' });
+    // Fetch DB state after transaction
+    const { data: dbEduAfter } = await supabase
+      .from('candidate_education')
+      .select('*')
+      .eq('candidate_id', candidateId);
+    console.log(">>> [BACKEND] candidate_education state AFTER transaction:", JSON.stringify(dbEduAfter, null, 2));
+
+    const { data: dbExpAfter } = await supabase
+      .from('candidate_experience')
+      .select('*')
+      .eq('candidate_id', candidateId);
+    console.log(">>> [BACKEND] candidate_experience state AFTER transaction:", JSON.stringify(dbExpAfter, null, 2));
+
+    // 5. Fetch the updated lists to return to frontend (for synchronizing UUIDs)
+    const { data: updatedEdu, error: fetchEduError } = await supabase
+      .from('candidate_education')
+      .select('*')
+      .eq('candidate_id', candidateId)
+      .order('year_of_passing', { ascending: false });
+
+    if (fetchEduError) console.error("Error fetching updated education list:", fetchEduError);
+
+    const { data: updatedExp, error: fetchExpError } = await supabase
+      .from('candidate_experience')
+      .select('*')
+      .eq('candidate_id', candidateId)
+      .order('start_date', { ascending: false });
+
+    if (fetchExpError) console.error("Error fetching updated experience list:", fetchExpError);
+
+    return res.json({
+      success: true,
+      message: 'Resume builder data saved successfully.',
+      education: updatedEdu || [],
+      experience: updatedExp || []
+    });
 
   } catch (err) {
     console.error("POST /api/candidate/resume-builder-data exception:", err);

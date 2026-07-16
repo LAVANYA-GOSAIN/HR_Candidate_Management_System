@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useRef } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuthStore } from '../store/useAuthStore'
@@ -17,7 +17,8 @@ import {
   FileDown,
   Eye,
   X,
-  FileCheck
+  FileCheck,
+  ArrowRight
 } from 'lucide-react'
 import { CANDIDATE_STATUS_STYLES } from '../constants/status'
 
@@ -44,6 +45,18 @@ interface CandidateRecord {
   candidate_code: string
 }
 
+const generateUUID = () => {
+  if (typeof window !== 'undefined' && window.crypto && window.crypto.randomUUID) {
+    return window.crypto.randomUUID();
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, function(c) {
+    const r = Math.random() * 16 | 0;
+    const v = c === 'x' ? r : (r & 0x3 | 0x8);
+    return v.toString(16);
+  });
+};
+
+
 export function CandidateDashboard() {
   const navigate = useNavigate()
   const location = useLocation()
@@ -61,6 +74,7 @@ export function CandidateDashboard() {
   const [uploadError, setUploadError] = useState<string | null>(null)
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
   const [selectedFile, setSelectedFile] = useState<File | null>(null)
+  const [docs, setDocs] = useState<any[]>([])
 
   // Resume Mode Switch ('upload' or 'builder')
   const [resumeMode, setResumeMode] = useState<'upload' | 'builder'>('upload')
@@ -113,6 +127,23 @@ export function CandidateDashboard() {
 
   const [savingBuilder, setSavingBuilder] = useState(false)
   const [generatingPdf, setGeneratingPdf] = useState(false)
+
+  // Initialization state flag for Resume Builder
+  const [resumeBuilderInitialized, setResumeBuilderInitialized] = useState(false)
+
+  // Target refs for all Resume Builder states
+  const summaryRef = useRef(builderSummary)
+  const skillsRef = useRef(builderSkills)
+  const projectsRef = useRef(builderProjects)
+  const educationRef = useRef(builderEducation)
+  const experienceRef = useRef(builderExperience)
+
+  // Keep refs synchronized with states
+  useEffect(() => { summaryRef.current = builderSummary }, [builderSummary])
+  useEffect(() => { skillsRef.current = builderSkills }, [builderSkills])
+  useEffect(() => { projectsRef.current = builderProjects }, [builderProjects])
+  useEffect(() => { educationRef.current = builderEducation }, [builderEducation])
+  useEffect(() => { experienceRef.current = builderExperience }, [builderExperience])
 
   // Listen to route transition state for tab changes (e.g. from Profile page)
   useEffect(() => {
@@ -178,6 +209,20 @@ export function CandidateDashboard() {
         }
 
         setCandidate(data)
+
+        try {
+          const docsRes = await fetch(`${backendUrl}/api/candidate/documents`, {
+            headers: {
+              'Authorization': `Bearer ${token}`
+            }
+          })
+          const docsData = await docsRes.json()
+          if (docsRes.ok && docsData.success) {
+            setDocs(docsData.documents || [])
+          }
+        } catch (docsErr) {
+          console.error('Error fetching documents for completeness:', docsErr)
+        }
       } catch (err: any) {
         console.error('Error fetching candidate:', err)
         setError(err.message || 'Failed to retrieve candidate information.')
@@ -218,26 +263,30 @@ export function CandidateDashboard() {
     navigate('/')
   }
 
-  const fetchResume = async () => {
+  const performFetchResume = async () => {
     if (!candidate) return
+    const { data: { session } } = await supabase.auth.getSession()
+    const token = session?.access_token
+    if (!token) return
+
+    const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+    const response = await fetch(`${backendUrl}/api/candidate/resume`, {
+      headers: {
+        'Authorization': `Bearer ${token}`
+      }
+    })
+    const data = await response.json()
+    if (response.ok) {
+      setResume(data)
+    } else {
+      throw new Error(data?.error || 'Failed to fetch resume')
+    }
+  }
+
+  const fetchResume = async () => {
     setLoadingDocs(true)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      const token = session?.access_token
-      if (!token) return
-
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
-      const response = await fetch(`${backendUrl}/api/candidate/resume`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      })
-      const data = await response.json()
-      if (response.ok) {
-        setResume(data)
-      } else {
-        console.error('Failed to fetch resume:', data?.error)
-      }
+      await performFetchResume()
     } catch (err) {
       console.error('Error fetching resume:', err)
     } finally {
@@ -246,28 +295,24 @@ export function CandidateDashboard() {
   }
 
   useEffect(() => {
+    const initializeResumeBuilder = async () => {
+      setLoadingDocs(true)
+      try {
+        await performFetchResume()
+        await performFetchBuilderData()
+        setResumeBuilderInitialized(true)
+      } catch (err) {
+        console.error('Failed to initialize resume builder:', err)
+      } finally {
+        setLoadingDocs(false)
+      }
+    }
+
     if (candidate) {
-      fetchResume()
-      fetchBuilderData()
+      initializeResumeBuilder()
     }
   }, [candidate])
 
-  // Load draft from localStorage on candidate load (only for client-only draft fields)
-  useEffect(() => {
-    if (candidate) {
-      const savedDraft = localStorage.getItem(`resume_builder_draft_${candidate.id}`)
-      if (savedDraft) {
-        try {
-          const draft = JSON.parse(savedDraft)
-          if (draft.summary) setBuilderSummary(draft.summary)
-          if (draft.skills) setBuilderSkills(draft.skills)
-          if (draft.projects) setBuilderProjects(draft.projects)
-        } catch (err) {
-          console.error('Failed to parse draft from localStorage:', err)
-        }
-      }
-    }
-  }, [candidate])
 
   // Save draft to localStorage whenever fields change (only for client-only draft fields)
   useEffect(() => {
@@ -280,6 +325,33 @@ export function CandidateDashboard() {
       localStorage.setItem(`resume_builder_draft_${candidate.id}`, JSON.stringify(draft))
     }
   }, [candidate, builderSummary, builderSkills, builderProjects])
+
+  // Debounced auto-save effect
+  useEffect(() => {
+    // Only auto-save if we are not loading the initial profile or builder data
+    if (!resumeBuilderInitialized || loading || loadingDocs || !candidate) return;
+
+    const timer = setTimeout(() => {
+      autoSaveBuilderData(
+        educationRef.current,
+        experienceRef.current,
+        summaryRef.current,
+        skillsRef.current,
+        projectsRef.current
+      );
+    }, 1000); // 1-second debounce time
+
+    return () => clearTimeout(timer);
+  }, [
+    builderPersonalInfo,
+    builderSummary,
+    builderSkills,
+    builderProjects,
+    resumeBuilderInitialized,
+    loading,
+    loadingDocs,
+    candidate
+  ]);
 
   const handleFileUpload = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -364,34 +436,64 @@ export function CandidateDashboard() {
     }
   }
 
+  const performFetchBuilderData = async () => {
+    const { data: { session } } = await supabase.auth.getSession()
+    const token = session?.access_token
+    if (!token) return
+
+    const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+    const response = await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
+      headers: {
+        'Authorization': `Bearer ${token}`
+      }
+    })
+    const data = await response.json()
+    if (response.ok) {
+      if (data.personalInfo) {
+        setBuilderPersonalInfo({
+          first_name: data.personalInfo.first_name || '',
+          middle_name: data.personalInfo.middle_name || '',
+          last_name: data.personalInfo.last_name || '',
+          email: data.personalInfo.email || '',
+          phone: data.personalInfo.phone || '',
+          address: data.personalInfo.address || ''
+        })
+      }
+      setBuilderEducation(data.education || [])
+      setBuilderExperience(data.experience || [])
+
+      let summaryVal = data.summary || ''
+      let skillsVal = data.skills || []
+      let projectsVal = data.projects || []
+
+      // Optional local storage draft fallback if database values are completely empty
+      if (!summaryVal && skillsVal.length === 0 && projectsVal.length === 0 && candidate) {
+        const savedDraft = localStorage.getItem(`resume_builder_draft_${candidate.id}`)
+        if (savedDraft) {
+          try {
+            const draft = JSON.parse(savedDraft)
+            if (draft.summary) summaryVal = draft.summary
+            if (draft.skills) skillsVal = draft.skills
+            if (draft.projects) projectsVal = draft.projects
+          } catch (err) {
+            console.error('Failed to parse draft from localStorage:', err)
+          }
+        }
+      }
+
+      setBuilderSummary(summaryVal)
+      setBuilderSkills(skillsVal)
+      setBuilderProjects(projectsVal)
+    } else {
+      throw new Error(data?.error || 'Failed to fetch builder data')
+    }
+  }
+
+  // @ts-ignore - Suppress unused local warning since it was only called during mount initialization but we preserve its signature for contract safety
   const fetchBuilderData = async () => {
     setLoadingDocs(true)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
-      const token = session?.access_token
-      if (!token) return
-
-      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
-      const response = await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
-        headers: {
-          'Authorization': `Bearer ${token}`
-        }
-      })
-      const data = await response.json()
-      if (response.ok) {
-        if (data.personalInfo) {
-          setBuilderPersonalInfo({
-            first_name: data.personalInfo.first_name || '',
-            middle_name: data.personalInfo.middle_name || '',
-            last_name: data.personalInfo.last_name || '',
-            email: data.personalInfo.email || '',
-            phone: data.personalInfo.phone || '',
-            address: data.personalInfo.address || ''
-          })
-        }
-        setBuilderEducation(data.education || [])
-        setBuilderExperience(data.experience || [])
-      }
+      await performFetchBuilderData()
     } catch (err) {
       console.error('Error fetching builder data:', err)
     } finally {
@@ -404,14 +506,17 @@ export function CandidateDashboard() {
   const handleAddSkill = (e: React.FormEvent) => {
     e.preventDefault()
     if (!skillInput.trim()) return
-    if (!builderSkills.includes(skillInput.trim())) {
-      setBuilderSkills([...builderSkills, skillInput.trim()])
+    const updatedSkills = [...builderSkills]
+    if (!updatedSkills.includes(skillInput.trim())) {
+      updatedSkills.push(skillInput.trim())
+      setBuilderSkills(updatedSkills)
     }
     setSkillInput('')
   }
 
   const handleRemoveSkill = (skillToRemove: string) => {
-    setBuilderSkills(builderSkills.filter(s => s !== skillToRemove))
+    const updatedSkills = builderSkills.filter(s => s !== skillToRemove)
+    setBuilderSkills(updatedSkills)
   }
 
   // Projects handlers
@@ -426,14 +531,15 @@ export function CandidateDashboard() {
       duration: projDuration.trim()
     }
 
+    let updatedProjects = []
     if (editingProjIndex !== null) {
-      const updatedProjects = [...builderProjects]
+      updatedProjects = [...builderProjects]
       updatedProjects[editingProjIndex] = newProject
-      setBuilderProjects(updatedProjects)
       setEditingProjIndex(null)
     } else {
-      setBuilderProjects([...builderProjects, newProject])
+      updatedProjects = [...builderProjects, newProject]
     }
+    setBuilderProjects(updatedProjects)
 
     setProjTitle('')
     setProjDesc('')
@@ -451,7 +557,8 @@ export function CandidateDashboard() {
   }
 
   const handleDeleteProject = (index: number) => {
-    setBuilderProjects(builderProjects.filter((_, idx) => idx !== index))
+    const updatedProjects = builderProjects.filter((_, idx) => idx !== index)
+    setBuilderProjects(updatedProjects)
     if (editingProjIndex === index) {
       setEditingProjIndex(null)
       setProjTitle('')
@@ -462,27 +569,46 @@ export function CandidateDashboard() {
   }
 
   // Helper to autosave education and experience directly to database in real-time
-  const autoSaveBuilderData = async (updatedEdu: any[], updatedExp: any[]) => {
+  const autoSaveBuilderData = async (
+    updatedEdu: any[] = builderEducation,
+    updatedExp: any[] = builderExperience,
+    updatedSummary: string = builderSummary,
+    updatedSkills: string[] = builderSkills,
+    updatedProjects: any[] = builderProjects
+  ) => {
     try {
       const { data: { session } } = await supabase.auth.getSession()
       const token = session?.access_token
       if (!token) return
 
+      const payload = {
+        personalInfo: builderPersonalInfo,
+        summary: updatedSummary,
+        skills: updatedSkills,
+        projects: updatedProjects,
+        education: updatedEdu,
+        experience: updatedExp
+      };
+
+      console.log(">>> [FRONTEND] Sending POST /api/candidate/resume-builder-data payload:", JSON.stringify(payload, null, 2));
+
       const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
-      await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
+      const response = await fetch(`${backendUrl}/api/candidate/resume-builder-data`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Authorization': `Bearer ${token}`
         },
-        body: JSON.stringify({
-          personalInfo: builderPersonalInfo,
-          education: updatedEdu,
-          experience: updatedExp
-        })
+        body: JSON.stringify(payload)
       })
+
+      const data = await response.json()
+      if (response.ok && data.success) {
+        if (data.education) setBuilderEducation(data.education)
+        if (data.experience) setBuilderExperience(data.experience)
+      }
     } catch (err) {
-      console.error('Error auto-saving education/experience:', err)
+      console.error('Error auto-saving builder data:', err)
     }
   }
 
@@ -496,7 +622,7 @@ export function CandidateDashboard() {
     if (!isSchoolLevel && !eduUniv.trim()) return
 
     const eduData = {
-      id: editingEduId || `temp_${Date.now()}`,
+      id: editingEduId || generateUUID(),
       qualification: eduQual.trim(),
       institute_name: isSchoolLevel ? eduSchool.trim() : '',
       university: isSchoolLevel ? '' : eduUniv.trim(),
@@ -513,6 +639,8 @@ export function CandidateDashboard() {
       updatedEdu = [...builderEducation, eduData]
       setBuilderEducation(updatedEdu)
     }
+
+    // Immediate database sync
     autoSaveBuilderData(updatedEdu, builderExperience)
 
     setEduQual('')
@@ -536,7 +664,10 @@ export function CandidateDashboard() {
   const handleDeleteEducation = (id: string) => {
     const updatedEdu = builderEducation.filter(e => e.id !== id)
     setBuilderEducation(updatedEdu)
+
+    // Immediate database sync
     autoSaveBuilderData(updatedEdu, builderExperience)
+
     if (editingEduId === id) {
       setEditingEduId(null)
       setEduQual('')
@@ -553,7 +684,7 @@ export function CandidateDashboard() {
     if (!expCompany.trim() || !expRole.trim()) return
 
     const expData = {
-      id: editingExpId || `temp_${Date.now()}`,
+      id: editingExpId || generateUUID(),
       company_name: expCompany.trim(),
       designation: expRole.trim(),
       start_date: expStart || null,
@@ -571,6 +702,8 @@ export function CandidateDashboard() {
       updatedExp = [...builderExperience, expData]
       setBuilderExperience(updatedExp)
     }
+
+    // Immediate database sync
     autoSaveBuilderData(builderEducation, updatedExp)
 
     setExpCompany('')
@@ -596,7 +729,10 @@ export function CandidateDashboard() {
   const handleDeleteExperience = (id: string) => {
     const updatedExp = builderExperience.filter(e => e.id !== id)
     setBuilderExperience(updatedExp)
+
+    // Immediate database sync
     autoSaveBuilderData(builderEducation, updatedExp)
+
     if (editingExpId === id) {
       setEditingExpId(null)
       setExpCompany('')
@@ -630,6 +766,9 @@ export function CandidateDashboard() {
         },
         body: JSON.stringify({
           personalInfo: builderPersonalInfo,
+          summary: builderSummary,
+          skills: builderSkills,
+          projects: builderProjects,
           education: builderEducation,
           experience: builderExperience
         })
@@ -638,6 +777,8 @@ export function CandidateDashboard() {
       const data = await response.json()
       if (response.ok) {
         setUploadSuccess('Resume sections saved successfully!')
+        if (data.education) setBuilderEducation(data.education)
+        if (data.experience) setBuilderExperience(data.experience)
       } else {
         setUploadError(data.error || 'Failed to save resume sections.')
       }
@@ -680,15 +821,20 @@ export function CandidateDashboard() {
         },
         body: JSON.stringify({
           personalInfo: builderPersonalInfo,
+          summary: builderSummary,
+          skills: builderSkills,
+          projects: builderProjects,
           education: builderEducation,
           experience: builderExperience
         })
       })
 
+      const saveResult = await saveResponse.json()
       if (!saveResponse.ok) {
-        const saveResult = await saveResponse.json()
         throw new Error(saveResult.error || 'Failed to save education/experience details.')
       }
+      if (saveResult.education) setBuilderEducation(saveResult.education)
+      if (saveResult.experience) setBuilderExperience(saveResult.experience)
 
       // 2. Generate PDF
       const generateResponse = await fetch(`${backendUrl}/api/candidate/generate-resume-pdf`, {
@@ -725,42 +871,65 @@ export function CandidateDashboard() {
   // Completeness Calculation
   const getCompletenessDetails = () => {
     const basicFields = [
-      'first_name',
-      'last_name',
-      'email',
-      'phone',
-      'dob',
-      'gender',
-      'address',
-      'nationality',
-      'marital_status'
+      { key: 'first_name', label: 'First Name' },
+      { key: 'last_name', label: 'Last Name' },
+      { key: 'email', label: 'Email Address' },
+      { key: 'phone', label: 'Phone Number' },
+      { key: 'dob', label: 'Date of Birth' },
+      { key: 'gender', label: 'Gender' },
+      { key: 'address', label: 'Residential Address' },
+      { key: 'nationality', label: 'Nationality' },
+      { key: 'marital_status', label: 'Marital Status' }
     ] as const
 
-    const filledFields = basicFields.filter(
-      (field) => candidate && candidate[field] !== null && candidate[field] !== undefined && candidate[field] !== ''
-    )
+    const missingBasicFields = basicFields
+      .filter((field) => {
+        if (!candidate) return true;
+        const val = candidate[field.key as keyof typeof candidate];
+        return val === null || val === undefined || String(val).trim() === '';
+      })
+      .map((field) => field.label)
 
-    const basicInfoScore = candidate
-      ? Math.round((filledFields.length / basicFields.length) * 20)
-      : 0
+    const basicFilledCount = basicFields.length - missingBasicFields.length
+    const basicInfoScore = Math.round((basicFilledCount / basicFields.length) * 20)
+    const isBasicComplete = missingBasicFields.length === 0
 
-    const isBasicInfoComplete = basicInfoScore === 20
+    // Construct user-friendly missing basic info details
+    let basicInfoLabel = 'Basic Profile Details'
+    if (!isBasicComplete) {
+      if (missingBasicFields.length === basicFields.length) {
+        basicInfoLabel = 'Basic Profile Details (All fields missing)'
+      } else if (missingBasicFields.length <= 3) {
+        basicInfoLabel = `Basic Profile Details (Missing: ${missingBasicFields.join(', ')})`
+      } else {
+        basicInfoLabel = `Basic Profile Details (Missing: ${missingBasicFields.slice(0, 3).join(', ')}...)`
+      }
+    }
 
-    const isResumeComplete = !!resume || builderSummary.trim() !== '' || builderSkills.length > 0 || builderProjects.length > 0
-    const resumeScore = isResumeComplete ? 20 : 0
+    const hasProfilePhoto = docs.some(d => d.document_type === 'PROFILE_PHOTO')
+    const photoScore = hasProfilePhoto ? 20 : 0
 
-    const isEduComplete = builderEducation.length > 0
-    const eduScore = isEduComplete ? 20 : 0
+    const hasPassport = docs.some(d => d.document_type === 'PASSPORT')
+    const passportScore = hasPassport ? 20 : 0
 
-    const isExpComplete = builderExperience.length > 0
-    const expScore = isExpComplete ? 20 : 0
+    const hasPan = docs.some(d => d.document_type === 'PAN_CARD')
+    const panScore = hasPan ? 20 : 0
+
+    // Resume is complete if file exists or builder has some items (summary/skills/projects/education/experience)
+    const hasResume = !!resume || 
+                      builderSummary.trim() !== '' || 
+                      builderSkills.length > 0 || 
+                      builderProjects.length > 0 || 
+                      builderEducation.length > 0 || 
+                      builderExperience.length > 0
+    const resumeScore = hasResume ? 20 : 0
 
     const sections = [
-      { name: 'Basic Information', score: basicInfoScore, maxScore: 20, complete: isBasicInfoComplete },
-      { name: 'Profile Photo', score: 0, maxScore: 20, complete: false },
-      { name: 'Resume', score: resumeScore, maxScore: 20, complete: isResumeComplete },
-      { name: 'Education', score: eduScore, maxScore: 20, complete: isEduComplete },
-      { name: 'Experience', score: expScore, maxScore: 20, complete: isExpComplete }
+      { name: basicInfoLabel, score: basicInfoScore, maxScore: 20, complete: isBasicComplete },
+      { name: 'Profile Photo (Required for AI Match)', score: photoScore, maxScore: 20, complete: hasProfilePhoto },
+      { name: 'Passport Copy (Required for AI Match)', score: passportScore, maxScore: 20, complete: hasPassport },
+      { name: 'PAN Card Copy (Required for AI Match)', score: panScore, maxScore: 20, complete: hasPan },
+      { name: 'Resume Document', score: resumeScore, maxScore: 20, complete: hasResume }
     ]
 
     const totalPercentage = sections.reduce((sum, sec) => sum + sec.score, 0)
@@ -913,10 +1082,14 @@ export function CandidateDashboard() {
             <span>Documents & Verification</span>
           </div>
 
-          <div style={styles.navLinkDisabled} title="Application Status (Coming Soon)">
+          <div 
+            onClick={() => navigate('/candidate/status')}
+            style={styles.navLink} 
+            className="nav-link-hover"
+            title="Application Status Timeline"
+          >
             <Clock size={18} />
             <span>Status Audit</span>
-            <span style={styles.comingSoonTag}>Soon</span>
           </div>
         </nav>
       </aside>
@@ -1984,6 +2157,30 @@ export function CandidateDashboard() {
                       </div>
                     )}
                   </div>
+                </div>
+              )}
+
+              {resume && (
+                <div style={{ marginTop: '24px', display: 'flex', justifyContent: 'flex-end', width: '100%' }}>
+                  <button
+                    onClick={() => navigate('/candidate/documents')}
+                    style={{
+                      ...styles.actionBtn,
+                      backgroundColor: '#4F5BD5',
+                      color: '#ffffff',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      width: 'auto',
+                      padding: '10px 24px',
+                      margin: 0
+                    }}
+                    className="action-btn-hover"
+                  >
+                    <span>Proceed to Documents & Verification</span>
+                    <ArrowRight size={16} />
+                  </button>
                 </div>
               )}
             </div>

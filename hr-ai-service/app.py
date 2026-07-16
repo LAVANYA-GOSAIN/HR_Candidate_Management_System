@@ -1,11 +1,18 @@
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile, File, HTTPException
 from pydantic import BaseModel
+from typing import Optional
+import cv2
+import numpy as np
+
 from face_match import (
     download_image,
     detect_single_face,
     extract_face_embedding,
     calculate_cosine_similarity
 )
+from verification_orchestrator import verify_candidate_documents
+from pan_face_verification import verify_pan_face
+from image_utils import decode_uploaded_image
 
 app = FastAPI(
     title="HR Recruitment AI Service",
@@ -72,3 +79,78 @@ def face_match(payload: FaceMatchRequest):
         "success": True,
         "similarity": similarity_res["similarity"]
     }
+
+@app.post("/verify-candidate")
+async def verify_candidate(
+    passport: Optional[UploadFile] = File(None),
+    selfie: Optional[UploadFile] = File(None)
+):
+    # 1. Validation: check if missing
+    if passport is None or not passport.filename:
+        raise HTTPException(status_code=400, detail="Passport image is missing.")
+    if selfie is None or not selfie.filename:
+        raise HTTPException(status_code=400, detail="Selfie image is missing.")
+
+    # 2. Read bytes
+    try:
+        passport_bytes = await passport.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read passport upload: {str(e)}")
+
+    try:
+        selfie_bytes = await selfie.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read selfie upload: {str(e)}")
+
+    passport_image = decode_uploaded_image(passport_bytes, "passport", passport.content_type or "")
+    selfie_image = decode_uploaded_image(selfie_bytes, "selfie", selfie.content_type or "")
+
+    from image_utils import detect_image_format
+    print(f">>> [DEBUG API] Passport detected format: {detect_image_format(passport_bytes)}")
+    print(f">>> [DEBUG API] Selfie detected format: {detect_image_format(selfie_bytes)}")
+    print(f">>> [DEBUG API] Passport image shape: {passport_image.shape if passport_image is not None else 'None'}")
+    print(f">>> [DEBUG API] Selfie image shape: {selfie_image.shape if selfie_image is not None else 'None'}")
+
+    # 4. Call the orchestrator
+    try:
+        result = verify_candidate_documents(passport_image, selfie_image)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Unexpected internal server error: {str(e)}")
+
+
+@app.post("/verify-pan")
+async def verify_pan(
+    pan_card: Optional[UploadFile] = File(None),
+    selfie: Optional[UploadFile] = File(None)
+):
+    # 1. Validate inputs
+    if pan_card is None or not pan_card.filename:
+        raise HTTPException(status_code=400, detail="PAN card image is missing.")
+    if selfie is None or not selfie.filename:
+        raise HTTPException(status_code=400, detail="Selfie image is missing.")
+
+    # 2. Read bytes
+    try:
+        pan_bytes = await pan_card.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read PAN card upload: {str(e)}")
+
+    try:
+        selfie_bytes = await selfie.read()
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Failed to read selfie upload: {str(e)}")
+
+    # 3. Decode images
+    pan_image = decode_uploaded_image(pan_bytes, "pan_card", pan_card.content_type or "")
+    selfie_image = decode_uploaded_image(selfie_bytes, "selfie", selfie.content_type or "")
+
+    print(f">>> [DEBUG PAN API] PAN card image shape: {pan_image.shape if pan_image is not None else 'None'}")
+    print(f">>> [DEBUG PAN API] Selfie image shape: {selfie_image.shape if selfie_image is not None else 'None'}")
+
+    # 4. Call the PAN face verification orchestrator
+    try:
+        result = verify_pan_face(pan_image, selfie_image)
+        return result
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Unexpected internal server error: {str(e)}")
