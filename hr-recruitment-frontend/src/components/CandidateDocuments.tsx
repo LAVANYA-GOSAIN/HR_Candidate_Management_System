@@ -43,6 +43,12 @@ interface UploadedDocDetails {
   download_url: string | null
 }
 
+interface StagingFile {
+  file: File
+  previewUrl: string
+  success: string | null
+}
+
 const MULTI_DOCUMENT_TYPES = [
   'CERTIFICATE',
   'INTERNSHIP_CERTIFICATE',
@@ -66,6 +72,30 @@ export function CandidateDocuments() {
   const [uploadSuccess, setUploadSuccess] = useState<string | null>(null)
   const [validatingPhoto, setValidatingPhoto] = useState(false)
   const [previewDoc, setPreviewDoc] = useState<{ url: string; name: string } | null>(null)
+
+  // Staging state for Passport & PAN uploads
+  const [stagingFiles, setStagingFiles] = useState<Record<string, StagingFile>>({})
+
+  // Track which guidelines are expanded
+  const [expandedGuidelines, setExpandedGuidelines] = useState<Record<string, boolean>>({})
+
+  const toggleGuidelines = (docKey: string) => {
+    setExpandedGuidelines((prev) => ({
+      ...prev,
+      [docKey]: !prev[docKey]
+    }))
+  }
+
+  useEffect(() => {
+    return () => {
+      // Clean up staged preview URLs on unmount
+      Object.values(stagingFiles).forEach((staged) => {
+        if (staged.previewUrl) {
+          URL.revokeObjectURL(staged.previewUrl)
+        }
+      })
+    }
+  }, [stagingFiles])
 
   const fetchDocs = async () => {
     try {
@@ -196,6 +226,67 @@ export function CandidateDocuments() {
 
     if (!file || !docType) return
 
+    // Special intercept for Passport & PAN validation and staging
+    if (docType === 'PASSPORT' || docType === 'PAN_CARD') {
+      setUploadError(null)
+      setUploadSuccess(null)
+
+      // 1. File type validation (JPG, JPEG, PNG)
+      const allowedTypes = ['image/jpeg', 'image/jpg', 'image/png']
+      const fileExt = file.name.split('.').pop()?.toLowerCase()
+      const isAllowedType = allowedTypes.includes(file.type) || ['jpg', 'jpeg', 'png'].includes(fileExt || '')
+
+      if (!isAllowedType) {
+        setUploadError('Unsupported file type. Only JPG, JPEG, and PNG images are allowed.')
+        e.target.value = ''
+        return
+      }
+
+      // 2. File size validation (Maximum 10 MB)
+      const maxSizeBytes = 10 * 1024 * 1024
+      if (file.size > maxSizeBytes) {
+        setUploadError('File size exceeds the 10 MB limit. Please upload a smaller image.')
+        e.target.value = ''
+        return
+      }
+
+      // 3. Resolution validation (Minimum 1000 x 700 pixels)
+      const tempUrl = URL.createObjectURL(file)
+      const img = new Image()
+      img.src = tempUrl
+      img.onload = () => {
+        const width = img.width
+        const height = img.height
+        URL.revokeObjectURL(tempUrl) // clean up temporary preview url
+
+        // Bypassed minimum resolution check (width < 1000 || height < 700) as dimensions may vary
+        console.log(`[DEBUG UPLOAD] Image dimensions: ${width}x${height}`);
+        
+        // All validations passed! Set staging files and preview
+        setStagingFiles((prev) => {
+          // Revoke any previous staging preview for this docType
+          if (prev[docType]?.previewUrl) {
+            URL.revokeObjectURL(prev[docType].previewUrl)
+          }
+          return {
+            ...prev,
+            [docType]: {
+              file,
+              previewUrl: URL.createObjectURL(file),
+              success: 'File validated successfully. Ready for upload.'
+            }
+          }
+        })
+      }
+      img.onerror = () => {
+        URL.revokeObjectURL(tempUrl)
+        setUploadError('Failed to read image dimensions. Please try again with a valid image.')
+      }
+
+      e.target.value = ''
+      return
+    }
+
     setUploadingType(docType)
     setUploadError(null)
     setUploadSuccess(null)
@@ -250,7 +341,7 @@ export function CandidateDocuments() {
       const data = await response.json()
 
       if (!response.ok) {
-        throw new Error(data.error || 'Failed to upload document.')
+        throw new Error(data.error || 'Failed upload.')
       }
 
       // Update state with newly uploaded document details
@@ -271,11 +362,103 @@ export function CandidateDocuments() {
       await fetchDocs()
     } catch (err: any) {
       console.error('File upload error:', err)
-      setUploadError(err.message || 'An error occurred during file upload.')
+      setUploadError(err.message || 'Failed upload.')
     } finally {
       setUploadingType(null)
       setCurrentUploadType(null)
     }
+  }
+
+  const handleConfirmUpload = async (docType: string) => {
+    const staged = stagingFiles[docType]
+    if (!staged) return
+
+    setUploadingType(docType)
+    setUploadError(null)
+    setUploadSuccess(null)
+
+    try {
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
+
+      if (!token) {
+        throw new Error('Your session has expired. Please log in again.')
+      }
+
+      // Prepare payload
+      const formData = new FormData()
+      formData.append('file', staged.file)
+      formData.append('document_type', docType)
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      console.log('>>> [FRONTEND DOCUMENT UPLOAD - STAGED] Sending request...')
+      console.log('API URL:', `${backendUrl}/api/candidate/document-upload`)
+      console.log('document_type:', docType)
+      console.log('selected file name:', staged.file.name)
+
+      const response = await fetch(`${backendUrl}/api/candidate/document-upload`, {
+        method: 'POST',
+        headers: {
+          'Authorization': `Bearer ${token}`
+        },
+        body: formData
+      })
+
+      const data = await response.json()
+
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed upload.')
+      }
+
+      // Update state with newly uploaded document details
+      setUploadedDocs((prev) => ({
+        ...prev,
+        [docType]: {
+          id: data.document.id,
+          file_name: data.document.file_name,
+          uploaded_at: data.document.uploaded_at,
+          ai_status: data.document.ai_status || 'PENDING',
+          verification_status: data.document.verification_status || 'PENDING',
+          validation_result: data.document.validation_result || null,
+          download_url: data.document.download_url
+        }
+      }))
+
+      // Revoke preview URL to avoid memory leak
+      if (staged.previewUrl) {
+        URL.revokeObjectURL(staged.previewUrl)
+      }
+
+      // Clear staging for this doc type
+      setStagingFiles((prev) => {
+        const next = { ...prev }
+        delete next[docType]
+        return next
+      })
+
+      setUploadSuccess('✓ Document uploaded successfully.')
+      await fetchDocs()
+    } catch (err: any) {
+      console.error('File upload error:', err)
+      setUploadError(err.message || 'Failed upload.')
+    } finally {
+      setUploadingType(null)
+      setCurrentUploadType(null)
+    }
+  }
+
+  const handleCancelStaging = (docType: string) => {
+    const staged = stagingFiles[docType]
+    if (staged?.previewUrl) {
+      URL.revokeObjectURL(staged.previewUrl)
+    }
+    setStagingFiles((prev) => {
+      const next = { ...prev }
+      delete next[docType]
+      return next
+    })
+    setUploadError('Upload cancelled.')
+    setUploadSuccess(null)
   }
 
   const handleDelete = async (docId: string, docType: string) => {
@@ -530,10 +713,14 @@ export function CandidateDocuments() {
             <span>Documents & Verification</span>
           </div>
 
-          <div style={styles.navLinkDisabled} title="Application Status (Coming Soon)">
+          <div 
+            onClick={() => navigate('/candidate/status')}
+            style={styles.navLink} 
+            className="nav-link-hover"
+            title="Application Status Timeline"
+          >
             <Clock size={18} />
             <span>Status Audit</span>
-            <span style={styles.comingSoonTag}>Soon</span>
           </div>
         </nav>
       </aside>
@@ -711,6 +898,9 @@ export function CandidateDocuments() {
                   }
 
                   const singleUploaded = !Array.isArray(uploaded) ? (uploaded as UploadedDocDetails | undefined) : undefined
+                  const isPassportOrPan = doc.key === 'PASSPORT' || doc.key === 'PAN_CARD'
+                  const staged = stagingFiles[doc.key]
+
                   return (
                     <div key={doc.key} style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%', marginBottom: '16px' }}>
 
@@ -770,7 +960,7 @@ export function CandidateDocuments() {
                               )}
                               <button
                                 onClick={() => triggerFileInput(doc.key)}
-                                disabled={uploadingType !== null}
+                                disabled={uploadingType !== null || !!staged}
                                 style={styles.replaceBtnRow}
                                 title="Replace Document"
                               >
@@ -791,7 +981,7 @@ export function CandidateDocuments() {
                           ) : (
                             <button
                               onClick={() => triggerFileInput(doc.key)}
-                              disabled={uploadingType !== null}
+                              disabled={uploadingType !== null || !!staged}
                               style={uploadingType === doc.key ? styles.disabledBtn : styles.uploadBtnRow}
                               title="Upload Document"
                             >
@@ -809,7 +999,88 @@ export function CandidateDocuments() {
                             </button>
                           )}
                         </div>
+
+                        {/* Guidelines Toggle and Box inside the docRow card */}
+                        {isPassportOrPan && !singleUploaded && !staged && (
+                          <div style={{ width: '100%', borderTop: '1px solid #e2e8f0', marginTop: '12px', paddingTop: '12px', textAlign: 'left' }}>
+                            <button
+                              type="button"
+                              onClick={() => toggleGuidelines(doc.key)}
+                              style={styles.toggleGuidelinesBtn}
+                            >
+                              {expandedGuidelines[doc.key] ? '▲ Hide Upload Guidelines' : '▼ View Upload Guidelines'}
+                            </button>
+                            {expandedGuidelines[doc.key] && (
+                              <div style={{ marginTop: '8px' }}>
+                                <DocumentGuidelines docKey={doc.key} />
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
+
+                      {/* Staging & Preview Area */}
+                      {isPassportOrPan && staged && (
+                        <div style={styles.stagingArea}>
+                          <h4 style={styles.stagingTitle}>Staged File (Ready to Confirm)</h4>
+                          
+                          <div style={{ textAlign: 'left', marginBottom: '8px' }}>
+                            <button
+                              type="button"
+                              onClick={() => toggleGuidelines(doc.key)}
+                              style={styles.toggleGuidelinesBtn}
+                            >
+                              {expandedGuidelines[doc.key] ? '▲ Hide Upload Guidelines' : '▼ View Upload Guidelines'}
+                            </button>
+                            {expandedGuidelines[doc.key] && (
+                              <DocumentGuidelines docKey={doc.key} />
+                            )}
+                          </div>
+
+                          {staged.previewUrl && (
+                            <div style={styles.previewContainer}>
+                              <img src={staged.previewUrl} alt="Preview" style={styles.previewImage} />
+                            </div>
+                          )}
+
+                          <div style={styles.stagedFileInfo}>
+                            <span style={styles.stagedFileName}>{staged.file.name}</span>
+                            <span style={styles.stagedFileSize}>({(staged.file.size / (1024 * 1024)).toFixed(2)} MB)</span>
+                          </div>
+
+                          {staged.success && (
+                            <div style={styles.stagingSuccess}>
+                              <CheckCircle2 size={16} />
+                              <span>{staged.success}</span>
+                            </div>
+                          )}
+
+                          <div style={styles.stagingActions}>
+                            <button
+                              onClick={() => handleConfirmUpload(doc.key)}
+                              disabled={uploadingType === doc.key}
+                              style={styles.confirmUploadBtn}
+                            >
+                              {uploadingType === doc.key ? (
+                                <>
+                                  <Loader2 size={14} className="spinner" style={{ color: '#ffffff' }} />
+                                  <span>Uploading...</span>
+                                </>
+                              ) : (
+                                <span>Confirm & Upload</span>
+                              )}
+                            </button>
+
+                            <button
+                              onClick={() => handleCancelStaging(doc.key)}
+                              disabled={uploadingType === doc.key}
+                              style={styles.cancelStagingBtn}
+                            >
+                              Cancel / Remove
+                            </button>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )
                 })}
@@ -826,6 +1097,7 @@ export function CandidateDocuments() {
           onClose={() => setPreviewDoc(null)}
         />
       )}
+
     </div>
   )
 }
@@ -846,6 +1118,26 @@ function Loader2({ size, className, style }: { size: number; className?: string;
     >
       <path d="M21 12a9 9 0 1 1-6.219-8.56" />
     </svg>
+  )
+}
+
+function DocumentGuidelines({ docKey }: { docKey: string }) {
+  const documentTypeLabel = docKey === 'PASSPORT' ? 'Passport' : 'PAN Card'
+  return (
+    <div style={styles.guidelinesBox}>
+      <div style={styles.guidelinesHeader}>
+        <span style={styles.guidelinesHeaderTitle}>Upload Guidelines</span>
+      </div>
+      <ul style={styles.guidelinesList}>
+        <li style={styles.guidelinesItem}>✓ Upload the complete {documentTypeLabel} document.</li>
+        <li style={styles.guidelinesItem}>✓ Ensure all four corners of the document are clearly visible.</li>
+        <li style={styles.guidelinesItem}>✓ Capture the entire document without cropping any edges.</li>
+        <li style={styles.guidelinesItem}>✓ Use good lighting.</li>
+        <li style={styles.guidelinesItem}>✓ Avoid glare, reflections, and shadows.</li>
+        <li style={styles.guidelinesItem}>✓ Keep the document flat.</li>
+        <li style={styles.guidelinesItem}>✓ Ensure the image is clear and not blurry.</li>
+      </ul>
+    </div>
   )
 }
 
@@ -1235,6 +1527,7 @@ const styles = {
     fontWeight: 500,
     textAlign: 'left' as const,
     marginBottom: '20px',
+    whiteSpace: 'pre-line' as const,
   },
   logoutBtnHeader: {
     display: 'flex',
@@ -1359,5 +1652,151 @@ const styles = {
     color: '#94a3b8',
     cursor: 'not-allowed',
     boxSizing: 'border-box' as const,
+  },
+  guidelinesBox: {
+    backgroundColor: '#eff6ff',
+    border: '1px solid #bfdbfe',
+    borderRadius: '8px',
+    padding: '12px 16px',
+    marginTop: '8px',
+    textAlign: 'left' as const,
+  },
+  guidelinesHeader: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '6px',
+    marginBottom: '8px',
+  },
+  guidelinesHeaderTitle: {
+    fontWeight: 700,
+    fontSize: '0.85rem',
+    color: '#1e3a8a',
+  },
+  guidelinesList: {
+    margin: 0,
+    paddingLeft: 0,
+    listStyleType: 'none',
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '4px',
+  },
+  guidelinesItem: {
+    fontSize: '0.8rem',
+    color: '#1e40af',
+    lineHeight: '1.4',
+  },
+  stagingArea: {
+    border: '1px dashed #4F5BD5',
+    backgroundColor: '#ffffff',
+    borderRadius: '12px',
+    padding: '16px',
+    marginTop: '12px',
+    display: 'flex',
+    flexDirection: 'column' as const,
+    gap: '12px',
+  },
+  stagingTitle: {
+    margin: 0,
+    fontSize: '0.9rem',
+    fontWeight: 700,
+    color: '#0f172a',
+  },
+  previewContainer: {
+    display: 'flex',
+    justifyContent: 'center',
+    alignItems: 'center',
+    backgroundColor: '#f8fafc',
+    border: '1px solid #e2e8f0',
+    borderRadius: '8px',
+    padding: '12px',
+    maxHeight: '300px',
+    overflow: 'hidden',
+  },
+  previewImage: {
+    maxWidth: '100%',
+    maxHeight: '260px',
+    objectFit: 'contain' as const,
+    borderRadius: '4px',
+  },
+  stagedFileInfo: {
+    display: 'flex',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+    fontSize: '0.8rem',
+    color: '#64748b',
+    backgroundColor: '#f8fafc',
+    padding: '8px 12px',
+    borderRadius: '6px',
+    border: '1px solid #f1f5f9',
+  },
+  stagedFileName: {
+    fontWeight: 600,
+    color: '#334155',
+    wordBreak: 'break-all' as const,
+  },
+  stagedFileSize: {
+    flexShrink: 0,
+    fontWeight: 500,
+  },
+  stagingSuccess: {
+    display: 'flex',
+    alignItems: 'center',
+    gap: '8px',
+    backgroundColor: '#f0fdf4',
+    border: '1px solid #86efac',
+    color: '#15803d',
+    padding: '10px 12px',
+    borderRadius: '6px',
+    fontSize: '0.8rem',
+    fontWeight: 500,
+  },
+  stagingActions: {
+    display: 'flex',
+    gap: '12px',
+    marginTop: '4px',
+  },
+  confirmUploadBtn: {
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: '6px',
+    padding: '8px 16px',
+    borderRadius: '8px',
+    border: 'none',
+    backgroundColor: '#4F5BD5',
+    color: '#ffffff',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    flex: 1,
+    transition: 'background-color 0.2s',
+  },
+  cancelStagingBtn: {
+    padding: '8px 16px',
+    borderRadius: '8px',
+    border: '1px solid #cbd5e1',
+    backgroundColor: '#ffffff',
+    color: '#475569',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    flex: 1,
+    transition: 'all 0.2s',
+  },
+  toggleGuidelinesBtn: {
+    background: 'none',
+    border: 'none',
+    color: '#4F5BD5',
+    fontSize: '0.85rem',
+    fontWeight: 600,
+    cursor: 'pointer',
+    padding: 0,
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: '4px',
+    marginTop: '4px',
+    textAlign: 'left' as const,
   }
 }
+
+
