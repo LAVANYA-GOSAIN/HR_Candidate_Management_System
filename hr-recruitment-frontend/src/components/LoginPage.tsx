@@ -188,13 +188,6 @@ export function LoginPage() {
             <p style={styles.rightSubtext}>
               Access your centralized workspace to oversee open job positions, manage candidate listings, trigger smart credential verifications, and evaluate scheduled interviews.
             </p>
-            <button
-              type="button"
-              onClick={() => navigate('/signup')}
-              style={styles.signUpBtn}
-            >
-              SIGN UP (HR ONLY)
-            </button>
           </div>
         </section>
       </div>

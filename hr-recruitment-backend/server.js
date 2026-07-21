@@ -3,12 +3,14 @@ const express = require('express');
 const cors = require('cors');
 const { createClient } = require('@supabase/supabase-js');
 const multer = require('multer');
-const { USER_ROLES, INVITATION_STATUS } = require('./constants');
+const { USER_ROLES, CANDIDATE_STATUS, INVITATION_STATUS } = require('./constants');
 const crypto = require('crypto');
 const emailService = require('./services/emailService');
 const { generateResumePdf } = require('./services/resumeGenerator');
 const aiVerificationService = require('./services/aiVerificationService');
 const panVerificationService = require('./services/panVerificationService');
+const { logCandidateStatusAudit, transitionCandidateStatus } = require('./services/candidateStatusService');
+const interviewService = require('./services/interviewService');
 
 const SINGLE_DOCUMENT_TYPES = [
   'PROFILE_PHOTO',
@@ -210,10 +212,13 @@ app.post('/api/invite/register', async (req, res) => {
       return res.status(500).json({ error: 'Failed to create user profile in database.' });
     }
 
-    // 5. Update Candidate record with profile id
+    // 5. Update Candidate record with profile id and status = REGISTERED
     const { error: candidateUpdateError } = await supabase
       .from('candidates')
-      .update({ candidate_user_id: profile.id })
+      .update({ 
+        candidate_user_id: profile.id,
+        status: 'REGISTERED'
+      })
       .eq('id', candidate.id);
 
     if (candidateUpdateError) {
@@ -223,6 +228,16 @@ app.post('/api/invite/register', async (req, res) => {
       await supabase.auth.admin.deleteUser(authUserId);
       return res.status(500).json({ error: 'Failed to associate candidate record with user profile.' });
     }
+
+    // Log audit entry for Registration Completed
+    await logCandidateStatusAudit(supabase, {
+      candidateId: candidate.id,
+      previousStatus: candidate.status || 'INVITED',
+      newStatus: 'REGISTERED',
+      actionType: 'SYSTEM_AUTO_UPDATE',
+      changedBy: profile.id,
+      remarks: 'Candidate completed portal invitation registration.'
+    });
 
     // 6. Mark invitation status as USED
     const { error: inviteUpdateError } = await supabase
@@ -806,6 +821,42 @@ app.post('/api/candidate/resume', requireAuth, upload.single('resume'), async (r
  * @param {Buffer}  selfieBuffer      - In-memory buffer for the profile photo
  * @param {string}  selfieFilename    - Original filename of the profile photo
  */
+async function checkAndTransitionToAIVerified(candidateId) {
+  try {
+    const { data: candidate, error } = await supabase
+      .from('candidates')
+      .select('status, verification_status, pan_verification_status')
+      .eq('id', candidateId)
+      .maybeSingle();
+
+    if (error || !candidate) return;
+
+    const passportSuccess = ['VERIFIED', 'VERIFIED_WITH_WARNINGS'].includes(candidate.verification_status);
+    const panSuccess = ['VERIFIED', 'VERIFIED_WITH_WARNINGS'].includes(candidate.pan_verification_status);
+
+    if (passportSuccess && panSuccess && candidate.status === 'DOCUMENTS_SUBMITTED') {
+      console.log(`>>> [PIPELINE] Both Passport & PAN verifications succeeded. Transitioning candidate ${candidateId} to AI_VERIFIED...`);
+      const { error: updateError } = await supabase
+        .from('candidates')
+        .update({ status: 'AI_VERIFIED' })
+        .eq('id', candidateId);
+      if (updateError) {
+        console.error(">>> [PIPELINE] Failed to transition to AI_VERIFIED:", updateError);
+      } else {
+        await logCandidateStatusAudit(supabase, {
+          candidateId,
+          previousStatus: 'DOCUMENTS_SUBMITTED',
+          newStatus: 'AI_VERIFIED',
+          actionType: 'SYSTEM_AUTO_UPDATE',
+          remarks: 'Both Passport & PAN card face verification passed successfully.'
+        });
+      }
+    }
+  } catch (err) {
+    console.error(">>> [PIPELINE] Error in checkAndTransitionToAIVerified:", err);
+  }
+}
+
 async function triggerPassportVerification(candidateId, passportBuffer, passportFilename, selfieBuffer, selfieFilename) {
   try {
     console.log(`>>> [PASSPORT PIPELINE] Invoking verifyCandidate for candidate: ${candidateId}`);
@@ -843,6 +894,8 @@ async function triggerPassportVerification(candidateId, passportBuffer, passport
 
     if (updateError) {
       console.error(`>>> [PASSPORT PIPELINE] Failed to save result:`, updateError);
+    } else {
+      await checkAndTransitionToAIVerified(candidateId);
     }
 
   } catch (verifErr) {
@@ -899,6 +952,8 @@ async function triggerPanVerification(candidateId, panBuffer, panFilename, selfi
 
     if (panUpdateError) {
       console.error(`>>> [PAN PIPELINE] Failed to save result:`, panUpdateError);
+    } else {
+      await checkAndTransitionToAIVerified(candidateId);
     }
 
   } catch (panErr) {
@@ -971,10 +1026,10 @@ app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), a
   try {
     console.log(`>>> [API] POST /api/candidate/document-upload: Authenticated user: ${req.user.email} (Role: ${req.profile.role})`);
 
-    // Get candidate ID
+    // Get candidate ID and status
     const { data: candidate, error: candidateError } = await supabase
       .from('candidates')
-      .select('id')
+      .select('id, status')
       .eq('candidate_user_id', req.profile.id)
       .maybeSingle();
 
@@ -1094,6 +1149,26 @@ app.post('/api/candidate/document-upload', requireAuth, upload.single('file'), a
       }
       await supabase.storage.from('candidate-documents').remove([storagePath]);
       return res.status(500).json({ error: `Database logging failed: ${errMsg}` });
+    }
+
+    // Update candidate status to DOCUMENTS_SUBMITTED if current status is REGISTERED
+    if (candidate && candidate.status === 'REGISTERED') {
+      console.log(`>>> [API] Candidate status is REGISTERED. Transitioning to DOCUMENTS_SUBMITTED...`);
+      const { error: statusUpdateError } = await supabase
+        .from('candidates')
+        .update({ status: 'DOCUMENTS_SUBMITTED' })
+        .eq('id', candidateId);
+      if (statusUpdateError) {
+        console.error(">>> [API] Failed to update candidate status to DOCUMENTS_SUBMITTED:", statusUpdateError);
+      } else {
+        await logCandidateStatusAudit(supabase, {
+          candidateId,
+          previousStatus: 'REGISTERED',
+          newStatus: 'DOCUMENTS_SUBMITTED',
+          actionType: 'SYSTEM_AUTO_UPDATE',
+          remarks: `First document (${document_type}) uploaded.`
+        });
+      }
     }
 
     // For single-document types, permanently delete previous records from storage first, then database
@@ -1532,6 +1607,9 @@ app.post('/api/candidate/document/:documentId/verify', requireAuth, async (req, 
     // 4. Prepare updates
     const updatePayload = {
       verification_status: status,
+      verified_by: req.profile.id,
+      verified_at: new Date().toISOString(),
+      rejection_reason: status === 'REJECTED' ? reason.trim() : null,
       validation_result: status === 'REJECTED' ? { reason: reason.trim() } : { reason: null }
     };
 
@@ -1548,7 +1626,38 @@ app.post('/api/candidate/document/:documentId/verify', requireAuth, async (req, 
       return res.status(500).json({ error: 'Failed to update document verification status.' });
     }
 
-    return res.json({ success: true, document: updatedDoc });
+    // 6. Fetch candidate to get current status for audit logging
+    const { data: candidate } = await supabase
+      .from('candidates')
+      .select('status')
+      .eq('id', doc.candidate_id)
+      .maybeSingle();
+
+    const currentCandStatus = candidate?.status || 'UNKNOWN';
+
+    // 7. Non-blocking single audit log for DOCUMENT_VERIFIED
+    await logCandidateStatusAudit(supabase, {
+      candidateId: doc.candidate_id,
+      previousStatus: currentCandStatus,
+      newStatus: currentCandStatus,
+      actionType: 'DOCUMENT_VERIFIED',
+      changedBy: req.profile.id,
+      remarks: `Document ${doc.document_type} ${status} by HR${status === 'REJECTED' ? `: ${reason.trim()}` : ''}`
+    });
+
+    // 8. Attach verifier profile details for frontend rendering
+    const verifierDetails = {
+      full_name: req.profile.full_name || req.user.email,
+      email: req.user.email
+    };
+
+    return res.json({
+      success: true,
+      document: {
+        ...updatedDoc,
+        verifier: verifierDetails
+      }
+    });
 
   } catch (err) {
     console.error("Document verification exception:", err);
@@ -1983,6 +2092,318 @@ app.post('/api/candidate/generate-resume-pdf', requireAuth, async (req, res) => 
   } catch (err) {
     console.error("POST /api/candidate/generate-resume-pdf exception:", err);
     return res.status(500).json({ error: 'Server exception encountered during resume PDF generation.' });
+  }
+});
+
+// Explicit HR Action Endpoints
+
+// POST /api/hr/candidates/:id/start-review
+app.post('/api/hr/candidates/:id/start-review', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can start candidate review.' });
+    }
+    const candidateId = req.params.id;
+    const result = await transitionCandidateStatus(supabase, {
+      candidateId,
+      targetStatus: CANDIDATE_STATUS.UNDER_REVIEW,
+      actionType: 'START_REVIEW',
+      changedBy: req.profile.id,
+      remarks: 'HR started review'
+    });
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json({ success: true, candidate: result.candidate });
+  } catch (err) {
+    console.error("Error in start-review endpoint:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /api/hr/candidates/:id/approve
+app.post('/api/hr/candidates/:id/approve', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can approve candidates.' });
+    }
+    const candidateId = req.params.id;
+    const result = await transitionCandidateStatus(supabase, {
+      candidateId,
+      targetStatus: CANDIDATE_STATUS.APPROVED_FOR_INTERVIEW,
+      actionType: 'HR_APPROVED',
+      changedBy: req.profile.id,
+      remarks: 'Approved for interview'
+    });
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json({ success: true, candidate: result.candidate });
+  } catch (err) {
+    console.error("Error in approve endpoint:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /api/hr/candidates/:id/reject
+app.post('/api/hr/candidates/:id/reject', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can reject candidates.' });
+    }
+    const candidateId = req.params.id;
+    const { remarks } = req.body;
+    if (!remarks || !remarks.trim()) {
+      return res.status(400).json({ error: 'Rejection reason (remarks) is required.' });
+    }
+    const result = await transitionCandidateStatus(supabase, {
+      candidateId,
+      targetStatus: CANDIDATE_STATUS.REJECTED,
+      actionType: 'HR_REJECTED',
+      changedBy: req.profile.id,
+      remarks: remarks.trim()
+    });
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json({ success: true, candidate: result.candidate });
+  } catch (err) {
+    console.error("Error in reject endpoint:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// GET /api/candidate/:candidateId/status-audit
+app.get('/api/candidate/:candidateId/status-audit', requireAuth, async (req, res) => {
+  try {
+    const { candidateId } = req.params;
+    const { data: auditList, error } = await supabase
+      .from('candidate_status_audit')
+      .select('*, changed_by_profile:profiles!candidate_status_audit_changed_by_fkey(full_name, email)')
+      .eq('candidate_id', candidateId)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      const { data: fallbackList, error: fbError } = await supabase
+        .from('candidate_status_audit')
+        .select('*')
+        .eq('candidate_id', candidateId)
+        .order('created_at', { ascending: true });
+
+      if (fbError) {
+        console.error("Error fetching candidate_status_audit:", fbError);
+        return res.status(500).json({ error: 'Failed to fetch status audit records.' });
+      }
+      return res.json({ success: true, audit: fallbackList || [] });
+    }
+
+    return res.json({ success: true, audit: auditList || [] });
+  } catch (err) {
+    console.error("Error in status-audit endpoint:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// ==========================================================================
+// INTERVIEW MANAGEMENT API ENDPOINTS
+// ==========================================================================
+
+// GET /api/hr/interviewers (HR Only: fetch available interviewers for panel selection)
+app.get('/api/hr/interviewers', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can fetch interviewer profiles.' });
+    }
+    const { data: interviewers, error } = await supabase
+      .from('profiles')
+      .select('id, full_name, email, role')
+      .eq('role', USER_ROLES.INTERVIEWER);
+
+    if (error) {
+      return res.status(500).json({ error: 'Failed to fetch interviewers.' });
+    }
+    return res.json({ success: true, interviewers: interviewers || [] });
+  } catch (err) {
+    console.error("Error in GET /api/hr/interviewers:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /api/hr/interviews (HR Only: schedule new interview)
+app.post('/api/hr/interviews', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can schedule interviews.' });
+    }
+    const { candidate_id, job_id, interview_type, mode, meeting_link, location, scheduled_date, duration_minutes, notes, panel_interviewer_ids } = req.body;
+
+    const result = await interviewService.scheduleInterview(supabase, {
+      candidateId: candidate_id,
+      jobId: job_id,
+      scheduledBy: req.profile.id,
+      interviewType: interview_type,
+      mode,
+      meetingLink: meeting_link,
+      location,
+      scheduledDate: scheduled_date,
+      durationMinutes: duration_minutes,
+      notes,
+      panelInterviewerIds: panel_interviewer_ids
+    });
+
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in POST /api/hr/interviews:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// PUT /api/hr/interviews/:id (HR Only: reschedule interview or update internal notes)
+app.put('/api/hr/interviews/:id', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can update interviews.' });
+    }
+    const interviewId = req.params.id;
+    const { scheduled_date, duration_minutes, mode, meeting_link, location, notes, panel_interviewer_ids } = req.body;
+
+    const result = await interviewService.rescheduleInterview(supabase, interviewId, {
+      scheduledDate: scheduled_date,
+      durationMinutes: duration_minutes,
+      mode,
+      meetingLink: meeting_link,
+      location,
+      notes,
+      panelInterviewerIds: panel_interviewer_ids,
+      rescheduledBy: req.profile.id
+    });
+
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in PUT /api/hr/interviews/:id:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// DELETE /api/hr/interviews/:id (HR Only: cancel interview)
+app.delete('/api/hr/interviews/:id', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can cancel interviews.' });
+    }
+    const interviewId = req.params.id;
+    const { reason } = req.body || {};
+
+    const result = await interviewService.cancelInterview(supabase, interviewId, req.profile.id, reason);
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in DELETE /api/hr/interviews/:id:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /api/hr/interviews/:id/no-show (HR Only: mark candidate as NO_SHOW)
+app.post('/api/hr/interviews/:id/no-show', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can mark interviews as NO_SHOW.' });
+    }
+    const interviewId = req.params.id;
+
+    const result = await interviewService.markNoShow(supabase, interviewId, req.profile.id);
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in POST /api/hr/interviews/:id/no-show:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// GET /api/hr/interviews (HR Only: list all hydrated interviews)
+app.get('/api/hr/interviews', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only HR can list all interviews.' });
+    }
+    const result = await interviewService.getHRInterviews(supabase);
+    if (result.error) {
+      return res.status(result.statusCode || 500).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in GET /api/hr/interviews:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// GET /api/interviewer/interviews (Interviewer Only: list assigned interviews)
+app.get('/api/interviewer/interviews', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role !== USER_ROLES.INTERVIEWER && req.profile.role !== USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: Only Interviewers can access interviewer workspace.' });
+    }
+    const result = await interviewService.getInterviewerInterviews(supabase, req.profile.id);
+    if (result.error) {
+      return res.status(result.statusCode || 500).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in GET /api/interviewer/interviews:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// GET /api/candidate/interviews (Candidate Only: list candidate's interviews read-only)
+app.get('/api/candidate/interviews', requireAuth, async (req, res) => {
+  try {
+    const result = await interviewService.getCandidateInterviews(supabase, req.profile.id);
+    if (result.error) {
+      return res.status(result.statusCode || 500).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in GET /api/candidate/interviews:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// POST /api/interviewer/interviews/:id/feedback (Interviewer Only: HR cannot submit feedback)
+app.post('/api/interviewer/interviews/:id/feedback', requireAuth, async (req, res) => {
+  try {
+    if (req.profile.role === USER_ROLES.HR) {
+      return res.status(403).json({ error: 'Forbidden: HR cannot submit interviewer evaluation feedback.' });
+    }
+    const interviewId = req.params.id;
+    const { technical_score, communication_score, problem_solving_score, culture_score, overall_score, recommendation, feedback } = req.body;
+
+    const result = await interviewService.submitInterviewFeedback(supabase, interviewId, req.profile.id, {
+      technicalScore: Number(technical_score),
+      communicationScore: Number(communication_score),
+      problemSolvingScore: Number(problem_solving_score),
+      cultureScore: Number(culture_score),
+      overallScore: Number(overall_score),
+      recommendation,
+      feedback
+    });
+
+    if (result.error) {
+      return res.status(result.statusCode || 400).json({ error: result.error });
+    }
+    return res.json(result);
+  } catch (err) {
+    console.error("Error in POST /api/interviewer/interviews/:id/feedback:", err);
+    return res.status(500).json({ error: 'Internal server error' });
   }
 });
 

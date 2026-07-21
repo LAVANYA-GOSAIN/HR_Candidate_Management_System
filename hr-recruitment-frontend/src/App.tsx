@@ -3,7 +3,6 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom'
 import { supabase } from './lib/supabase'
 import { useAuthStore } from './store/useAuthStore'
 import { LoginPage } from './components/LoginPage'
-import { SignupPage } from './components/SignupPage'
 import { HrDashboard } from './components/HrDashboard'
 import { InterviewerDashboard } from './components/InterviewerDashboard'
 import { CandidateDashboard } from './components/CandidateDashboard'
@@ -21,11 +20,17 @@ function App() {
   const { user, role, loading, setAuth, clearAuth, setLoading } = useAuthStore()
 
   useEffect(() => {
-    // Check active session on mount
+    const THIRTY_MINUTES_MS = 30 * 60 * 1000
+
+    // Check active session on mount — preserve valid sessions on reload (< 30 mins old)
     const initializeAuth = async () => {
       try {
         const { data: { session } } = await supabase.auth.getSession()
-        if (session?.user) {
+        const loginTimeStr = localStorage.getItem('login_timestamp')
+        const loginTime = loginTimeStr ? parseInt(loginTimeStr, 10) : 0
+        const isSessionExpired = !loginTime || isNaN(loginTime) || (Date.now() - loginTime > THIRTY_MINUTES_MS)
+
+        if (session?.user && !isSessionExpired) {
           const { data: profile } = await supabase
             .from('profiles')
             .select('id, role')
@@ -34,10 +39,14 @@ function App() {
 
           setAuth(session.user, profile?.role || null, profile?.id || null)
         } else {
+          // Expiry or no active session: sign out cleanly
+          localStorage.removeItem('login_timestamp')
+          await supabase.auth.signOut()
           clearAuth()
         }
       } catch (err) {
         console.error('Error initializing authentication:', err)
+        localStorage.removeItem('login_timestamp')
         clearAuth()
       } finally {
         setLoading(false)
@@ -48,8 +57,11 @@ function App() {
 
     // Listen for auth changes
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, session) => {
+      async (event, session) => {
         if (session?.user) {
+          if (event === 'SIGNED_IN' || !localStorage.getItem('login_timestamp')) {
+            localStorage.setItem('login_timestamp', Date.now().toString())
+          }
           const { data: profile } = await supabase
             .from('profiles')
             .select('id, role')
@@ -58,8 +70,10 @@ function App() {
 
           setAuth(session.user, profile?.role || null, profile?.id || null)
         } else {
+          localStorage.removeItem('login_timestamp')
           clearAuth()
         }
+        setLoading(false)
       }
     )
 
@@ -68,7 +82,35 @@ function App() {
     }
   }, [setAuth, clearAuth, setLoading])
 
+  // Session timeout check (30 minutes after login)
+  useEffect(() => {
+    const THIRTY_MINUTES_MS = 30 * 60 * 1000
+
+    const checkSessionTimeout = async () => {
+      if (!user) return
+
+      const loginTimeStr = localStorage.getItem('login_timestamp')
+      if (loginTimeStr) {
+        const loginTime = parseInt(loginTimeStr, 10)
+        if (!isNaN(loginTime) && Date.now() - loginTime > THIRTY_MINUTES_MS) {
+          console.log('Session expired (30 minutes elapsed). Logging out...')
+          localStorage.removeItem('login_timestamp')
+          await supabase.auth.signOut()
+          clearAuth()
+        }
+      }
+    }
+
+    // Check immediately
+    checkSessionTimeout()
+
+    // Periodically check every 10 seconds
+    const interval = setInterval(checkSessionTimeout, 10000)
+    return () => clearInterval(interval)
+  }, [user, clearAuth])
+
   const handleLogout = async () => {
+    localStorage.removeItem('login_timestamp')
     await supabase.auth.signOut()
     clearAuth()
   }
@@ -124,7 +166,7 @@ function App() {
         />
         <Route
           path="/signup"
-          element={user ? <Navigate to={getHomeRoute()} replace /> : <SignupPage />}
+          element={<Navigate to="/" replace />}
         />
         <Route
           path="/candidate/register"

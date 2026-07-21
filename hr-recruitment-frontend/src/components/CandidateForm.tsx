@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { X, Loader2 } from 'lucide-react'
 import { supabase } from '../lib/supabase'
-import { CANDIDATE_STATUS, JOB_STATUS } from '../constants/status'
+import { JOB_STATUS } from '../constants/status'
 
 export interface CandidateFormValues {
   first_name: string
@@ -11,7 +11,6 @@ export interface CandidateFormValues {
   email: string
   phone: string
   job_id: string
-  status: string
 }
 
 interface CandidateFormProps {
@@ -60,7 +59,6 @@ export function CandidateForm({ initialData, onSubmit, onCancel, loading, title,
       email: initialData?.email || '',
       phone: initialData?.phone || '',
       job_id: initialData?.job_id || '',
-      status: initialData?.status || CANDIDATE_STATUS.DRAFT,
     }
   })
 
@@ -168,17 +166,7 @@ export function CandidateForm({ initialData, onSubmit, onCancel, loading, title,
               {errors.job_id && <span style={styles.errorText}>{errors.job_id.message}</span>}
             </div>
 
-            {/* Status */}
-            <div style={styles.fieldGroup}>
-              <label style={styles.label}>Candidate Status</label>
-              <select style={styles.select} {...register('status')}>
-                {Object.values(CANDIDATE_STATUS).map((status) => (
-                  <option key={status} value={status}>
-                    {status}
-                  </option>
-                ))}
-              </select>
-            </div>
+
           </div>
 
           {/* Candidate Portal Access Placeholder */}

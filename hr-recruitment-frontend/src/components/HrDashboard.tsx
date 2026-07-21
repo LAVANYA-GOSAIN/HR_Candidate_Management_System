@@ -5,7 +5,8 @@ import { useAuthStore } from '../store/useAuthStore'
 import { JobForm } from './JobForm'
 import { CandidateForm } from './CandidateForm'
 import { CandidateDetailsModal } from './CandidateDetailsModal'
-import { JOB_STATUS, CANDIDATE_STATUS, CANDIDATE_STATUS_STYLES } from '../constants/status'
+import { ScheduleInterviewModal } from './ScheduleInterviewModal'
+import { JOB_STATUS, CANDIDATE_STATUS, CANDIDATE_STATUS_STYLES, INTERVIEW_EVENT_STATUS } from '../constants/status'
 import {
   LogOut,
   Users,
@@ -22,10 +23,12 @@ import {
   Trash2,
   FolderMinus,
   FolderPlus,
-  Send
+  Send,
+  Calendar,
+  CheckCircle
 } from 'lucide-react'
 
-type Tab = 'candidates' | 'jobs'
+type Tab = 'candidates' | 'jobs' | 'interviews'
 
 export function HrDashboard() {
   const navigate = useNavigate()
@@ -44,6 +47,7 @@ export function HrDashboard() {
   const [viewingJob, setViewingJob] = useState<any | null>(null)
   const [formLoading, setFormLoading] = useState(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [nextJobCode, setNextJobCode] = useState<string | null>(null)
 
   // Candidates Module State
   const [candidates, setCandidates] = useState<any[]>([])
@@ -74,6 +78,42 @@ export function HrDashboard() {
   // Archived/Deactivated Candidates view states
   const [showArchivedCandidates, setShowArchivedCandidates] = useState(false)
   const [deletingCandidatePermanently, setDeletingCandidatePermanently] = useState<any | null>(null)
+
+  // Interview Management Module State
+  const [interviews, setInterviews] = useState<any[]>([])
+  const [loadingInterviews, setLoadingInterviews] = useState(false)
+  const [interviewSearchQuery, setInterviewSearchQuery] = useState('')
+  const [interviewFilterStatus, setInterviewFilterStatus] = useState<string>('ALL')
+  const [isScheduleModalOpen, setIsScheduleModalOpen] = useState(false)
+  const [schedulingCandidate, setSchedulingCandidate] = useState<any | null>(null)
+  const [editingInterview, setEditingInterview] = useState<any | null>(null)
+  const [toastMessage, setToastMessage] = useState<string | null>(null)
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg)
+    setTimeout(() => setToastMessage(null), 4000)
+  }
+
+  const fetchInterviews = async () => {
+    setLoadingInterviews(true)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData.session?.access_token
+      if (!token) return
+
+      const response = await fetch('http://localhost:5001/api/hr/interviews', {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const data = await response.json()
+      if (data.success && data.interviews) {
+        setInterviews(data.interviews)
+      }
+    } catch (err) {
+      console.error('Error fetching interviews:', err)
+    } finally {
+      setLoadingInterviews(false)
+    }
+  }
 
   // Fetch jobs
   const fetchJobs = async () => {
@@ -167,12 +207,19 @@ export function HrDashboard() {
 
   useEffect(() => {
     fetchJobs()
+    fetchInterviews()
   }, [])
 
   useEffect(() => {
     fetchCandidates()
     fetchCandidateStats()
   }, [candidatePage, candidateSearchQuery, showArchivedCandidates])
+
+  useEffect(() => {
+    if (activeTab === 'interviews') {
+      fetchInterviews()
+    }
+  }, [activeTab])
 
   const handleLogout = async () => {
     await supabase.auth.signOut()
@@ -311,6 +358,41 @@ export function HrDashboard() {
     }
   }
 
+  // Generate next job code: JOB-year-number (e.g. JOB-2026-001)
+  const getNextJobCode = async (): Promise<string> => {
+    const year = new Date().getFullYear()
+    const prefix = `JOB-${year}-`
+    
+    try {
+      const { data, error } = await supabase
+        .from('jobs')
+        .select('job_code')
+        .like('job_code', `${prefix}%`)
+        .order('job_code', { ascending: false })
+        .limit(1)
+
+      if (error) {
+        console.error('Error fetching latest job code:', error)
+        return `${prefix}001`
+      }
+
+      if (!data || data.length === 0) {
+        return `${prefix}001`
+      }
+
+      const latestCode = data[0].job_code
+      const parts = latestCode.split('-')
+      const sequenceStr = parts[parts.length - 1]
+      const nextSeq = parseInt(sequenceStr, 10) + 1
+      const nextSeqStr = String(nextSeq).padStart(3, '0')
+      
+      return `${prefix}${nextSeqStr}`
+    } catch (err) {
+      console.error('Error in getNextJobCode:', err)
+      return `${prefix}001`
+    }
+  }
+
   // Create or Update Job submit handler
   const handleFormSubmit = async (values: any) => {
     setFormLoading(true)
@@ -366,6 +448,7 @@ export function HrDashboard() {
 
       setIsFormOpen(false)
       setEditingJob(null)
+      setNextJobCode(null)
       setActiveTab('jobs')
       fetchJobs()
     } catch (err: any) {
@@ -419,7 +502,6 @@ export function HrDashboard() {
             email: values.email,
             phone: values.phone,
             job_id: values.job_id,
-            status: values.status,
             updated_at: new Date().toISOString()
           })
           .eq('id', editingCandidate.id)
@@ -439,7 +521,7 @@ export function HrDashboard() {
               email: values.email,
               phone: values.phone,
               job_id: values.job_id,
-              status: values.status,
+              status: 'INVITED',
               created_by: profileId
             }
           ])
@@ -507,6 +589,13 @@ export function HrDashboard() {
           >
             <Briefcase size={16} />
             <span>Jobs Management</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('interviews')}
+            style={activeTab === 'interviews' ? styles.tabActive : styles.tab}
+          >
+            <Calendar size={16} />
+            <span>Interview Management</span>
           </button>
         </div>
 
@@ -653,6 +742,24 @@ export function HrDashboard() {
                               </button>
                               {!showArchivedCandidates ? (
                                 <>
+                                  {c.status === CANDIDATE_STATUS.APPROVED_FOR_INTERVIEW && (
+                                    <button
+                                      data-tooltip="Schedule Interview"
+                                      onClick={() => {
+                                        setSchedulingCandidate(c)
+                                        setEditingInterview(null)
+                                        setIsScheduleModalOpen(true)
+                                      }}
+                                      style={{
+                                        ...styles.actionIconButtonSuccess,
+                                        backgroundColor: 'rgba(5, 150, 105, 0.15)',
+                                        color: '#059669',
+                                        border: '1px solid rgba(5, 150, 105, 0.3)'
+                                      }}
+                                    >
+                                      <Calendar size={16} />
+                                    </button>
+                                  )}
                                   <button
                                     data-tooltip="Edit"
                                     onClick={() => {
@@ -750,7 +857,7 @@ export function HrDashboard() {
               </>
             )}
           </section>
-        ) : (
+        ) : activeTab === 'jobs' ? (
           // Jobs Management Console (CRUD)
           <section style={styles.jobsSection}>
             <div style={styles.jobsHeader}>
@@ -766,10 +873,22 @@ export function HrDashboard() {
               </div>
 
               <button
-                onClick={() => {
+                onClick={async () => {
                   setEditingJob(null)
                   setActionError(null)
-                  setIsFormOpen(true)
+                  setFormLoading(true)
+                  try {
+                    const nextCode = await getNextJobCode()
+                    setNextJobCode(nextCode)
+                    setIsFormOpen(true)
+                  } catch (err: any) {
+                    console.error('Error opening job form:', err)
+                    setActionError(err.message || 'Failed to auto-generate next job code.')
+                    setNextJobCode(`JOB-${new Date().getFullYear()}-001`)
+                    setIsFormOpen(true)
+                  } finally {
+                    setFormLoading(false)
+                  }
                 }}
                 style={styles.createBtn}
               >
@@ -868,18 +987,245 @@ export function HrDashboard() {
               </div>
             )}
           </section>
+        ) : (
+          <section style={styles.jobsSection}>
+            <div style={styles.jobsHeader}>
+              <div>
+                <h2 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0, color: '#0f172a' }}>Interview Management Console</h2>
+                <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '4px 0 0 0' }}>Schedule, reschedule, or cancel candidate interviews and review panel feedback</p>
+              </div>
+              <button
+                onClick={() => {
+                  setSchedulingCandidate(null)
+                  setEditingInterview(null)
+                  setIsScheduleModalOpen(true)
+                }}
+                style={styles.createBtn}
+              >
+                <Plus size={16} />
+                <span>Schedule Interview</span>
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap', margin: '1rem 0' }}>
+              <div style={styles.searchBarContainer}>
+                <Search size={18} style={styles.searchIcon} />
+                <input
+                  type="text"
+                  placeholder="Search by candidate name or job title..."
+                  value={interviewSearchQuery}
+                  onChange={(e) => setInterviewSearchQuery(e.target.value)}
+                  style={styles.searchInput}
+                />
+              </div>
+              <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#475569' }}>Status Filter:</span>
+                <select
+                  value={interviewFilterStatus}
+                  onChange={(e) => setInterviewFilterStatus(e.target.value)}
+                  style={{ padding: '0.5rem 0.85rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', outline: 'none', backgroundColor: '#ffffff' }}
+                >
+                  <option value="ALL">All Statuses</option>
+                  <option value="UPCOMING">Upcoming / Scheduled</option>
+                  <option value="TODAY">Today's Interviews</option>
+                  <option value="COMPLETED">Completed</option>
+                  <option value="CANCELLED">Cancelled</option>
+                  <option value="NO_SHOW">No Show</option>
+                </select>
+              </div>
+            </div>
+
+            {toastMessage && (
+              <div style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', padding: '0.75rem 1rem', borderRadius: '8px', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 500 }}>
+                <CheckCircle size={18} />
+                <span>{toastMessage}</span>
+              </div>
+            )}
+
+            {loadingInterviews ? (
+              <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b' }}>Loading interviews console...</div>
+            ) : interviews.length === 0 ? (
+              <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b', backgroundColor: '#ffffff', border: '1px dashed #cbd5e1', borderRadius: '12px' }}>
+                <Calendar size={40} style={{ color: '#94a3b8', marginBottom: '8px' }} />
+                <h3>No Interviews Scheduled Yet</h3>
+                <p>Approve candidate applications to enable interview scheduling or click 'Schedule Interview' above.</p>
+              </div>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: '1.25rem', marginTop: '1rem' }}>
+                {interviews.filter(item => {
+                  const intStatus = item.interview?.status || 'SCHEDULED'
+                  const candidateName = item.candidate?.full_name || ''
+                  const jobTitle = item.job?.job_title || ''
+                  const matchesSearch = candidateName.toLowerCase().includes(interviewSearchQuery.toLowerCase()) || jobTitle.toLowerCase().includes(interviewSearchQuery.toLowerCase())
+                  
+                  if (!matchesSearch) return false
+                  if (interviewFilterStatus === 'ALL') return true
+                  if (interviewFilterStatus === 'UPCOMING') return intStatus === 'SCHEDULED' || intStatus === 'RESCHEDULED'
+                  if (interviewFilterStatus === 'TODAY') {
+                    const todayStr = new Date().toISOString().slice(0, 10)
+                    const dateStr = new Date(item.interview?.scheduled_date).toISOString().slice(0, 10)
+                    return dateStr === todayStr
+                  }
+                  return intStatus === interviewFilterStatus
+                }).map(item => {
+                  const { interview: intObj, candidate: candObj, job: jobObj, panel: panelList } = item
+                  const statusKey = (intObj?.status || 'SCHEDULED') as keyof typeof INTERVIEW_EVENT_STATUS
+                  const styleConfig = INTERVIEW_EVENT_STATUS[statusKey] || INTERVIEW_EVENT_STATUS.SCHEDULED
+
+                  const isCompleted = intObj?.status === 'COMPLETED'
+                  const isCancelled = intObj?.status === 'CANCELLED'
+
+                  return (
+                    <div key={intObj.id} style={{
+                      backgroundColor: '#ffffff',
+                      border: `1px solid ${styleConfig.borderColor || '#e2e8f0'}`,
+                      borderRadius: '12px',
+                      padding: '1.25rem',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: '0.85rem',
+                      boxShadow: '0 4px 12px rgba(15, 23, 42, 0.04)'
+                    }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                        <div>
+                          <h3 style={{ margin: 0, fontSize: '1.05rem', fontWeight: 700, color: '#0f172a' }}>
+                            {candObj?.full_name || 'Candidate'}
+                          </h3>
+                          <p style={{ margin: '2px 0 0 0', fontSize: '0.825rem', color: '#64748b' }}>
+                            {jobObj?.job_title || 'Position'} ({candObj?.candidate_code || 'ID'})
+                          </p>
+                        </div>
+                        <span style={{
+                          backgroundColor: styleConfig.bgColor,
+                          color: styleConfig.color,
+                          border: `1px solid ${styleConfig.borderColor}`,
+                          padding: '4px 10px',
+                          borderRadius: '20px',
+                          fontSize: '0.75rem',
+                          fontWeight: 700
+                        }}>
+                          {styleConfig.label}
+                        </span>
+                      </div>
+
+                      <div style={{ fontSize: '0.85rem', color: '#334155', display: 'flex', flexDirection: 'column', gap: '0.35rem', backgroundColor: '#f8fafc', padding: '0.75rem', borderRadius: '8px' }}>
+                        <div><strong>Date & Time:</strong> {new Date(intObj.scheduled_date).toLocaleString()} ({intObj.duration_minutes} mins)</div>
+                        <div><strong>Mode:</strong> {intObj.mode === 'ONLINE' ? '🎥 Online Video Call' : `🏢 In-Person (${intObj.location || 'Office'})`}</div>
+                        {intObj.meeting_link && <div><strong>Link:</strong> <a href={intObj.meeting_link} target="_blank" rel="noreferrer" style={{ color: '#3b82f6' }}>Join Meeting</a></div>}
+                        <div><strong>Panel Members:</strong> {panelList && panelList.length > 0 ? panelList.map((p: any) => p.interviewer?.full_name || p.interviewer?.email).join(', ') : 'Assigned Panel'}</div>
+                      </div>
+
+                      {intObj.notes && (
+                        <div style={{ fontSize: '0.825rem', color: '#475569', fontStyle: 'italic' }}>
+                          <strong>Notes:</strong> {intObj.notes}
+                        </div>
+                      )}
+
+                      {/* Action Buttons */}
+                      <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end', paddingTop: '0.5rem', borderTop: '1px solid #f1f5f9' }}>
+                        {!isCompleted && !isCancelled && (
+                          <>
+                            <button
+                              onClick={() => {
+                                setEditingInterview(item)
+                                setSchedulingCandidate(candObj)
+                                setIsScheduleModalOpen(true)
+                              }}
+                              style={{ padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}
+                            >
+                              Reschedule
+                            </button>
+                            <button
+                              onClick={async () => {
+                                if (!confirm('Mark candidate as NO_SHOW? This will reset candidate status to Approved for Interview.')) return
+                                const { data: sessionData } = await supabase.auth.getSession()
+                                const token = sessionData.session?.access_token
+                                if (!token) return
+                                const res = await fetch(`http://localhost:5001/api/hr/interviews/${intObj.id}/no-show`, {
+                                  method: 'POST',
+                                  headers: { Authorization: `Bearer ${token}` }
+                                })
+                                const resData = await res.json()
+                                if (resData.error) alert(resData.error)
+                                else {
+                                  showToast('Candidate marked as NO_SHOW successfully.')
+                                  fetchInterviews()
+                                }
+                              }}
+                              style={{ padding: '6px 12px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#f8fafc', color: '#64748b', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}
+                            >
+                              No Show
+                            </button>
+                            <button
+                              onClick={async () => {
+                                const reason = prompt('Please enter cancellation reason:')
+                                if (!reason) return
+                                const { data: sessionData } = await supabase.auth.getSession()
+                                const token = sessionData.session?.access_token
+                                if (!token) return
+                                const res = await fetch(`http://localhost:5001/api/hr/interviews/${intObj.id}`, {
+                                  method: 'DELETE',
+                                  headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+                                  body: JSON.stringify({ reason })
+                                })
+                                const resData = await res.json()
+                                if (resData.error) alert(resData.error)
+                                else {
+                                  showToast('Interview cancelled successfully.')
+                                  fetchInterviews()
+                                }
+                              }}
+                              style={{ padding: '6px 12px', borderRadius: '6px', border: 'none', backgroundColor: '#fef2f2', color: '#ef4444', fontSize: '0.8rem', fontWeight: 600, cursor: 'pointer' }}
+                            >
+                              Cancel
+                            </button>
+                          </>
+                        )}
+
+                        {isCompleted && (
+                          <span style={{ fontSize: '0.8rem', color: '#10b981', fontWeight: 600, display: 'flex', alignItems: 'center', gap: '4px' }}>
+                            <CheckCircle size={14} /> Feedback Submitted & Locked
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
         )}
       </main>
+
+      {/* Schedule / Edit Interview Modal */}
+      {isScheduleModalOpen && (
+        <ScheduleInterviewModal
+          isOpen={isScheduleModalOpen}
+          onClose={() => {
+            setIsScheduleModalOpen(false)
+            setSchedulingCandidate(null)
+            setEditingInterview(null)
+          }}
+          candidate={schedulingCandidate}
+          existingInterview={editingInterview}
+          onSuccess={() => {
+            showToast(editingInterview ? 'Interview rescheduled successfully.' : 'Interview scheduled successfully.')
+            fetchInterviews()
+            fetchCandidates()
+          }}
+        />
+      )}
 
       {/* CRUD Job Form Modal */}
       {isFormOpen && (
         <JobForm
           title={editingJob ? 'Edit Job Opening' : 'Launch New Job Opening'}
-          initialData={editingJob}
+          initialData={editingJob || (nextJobCode ? { job_code: nextJobCode } : null)}
           onSubmit={handleFormSubmit}
           onCancel={() => {
             setIsFormOpen(false)
             setEditingJob(null)
+            setNextJobCode(null)
             setActionError(null)
           }}
           loading={formLoading}
@@ -977,7 +1323,10 @@ export function HrDashboard() {
       {viewingCandidate && (
         <CandidateDetailsModal
           candidate={viewingCandidate}
-          onClose={() => setViewingCandidate(null)}
+          onClose={() => {
+            setViewingCandidate(null)
+            fetchCandidates()
+          }}
         />
       )}
 
@@ -1151,12 +1500,12 @@ const styles = {
     alignItems: 'center',
     gap: '0.5rem',
     backgroundColor: '#ffffff',
-    border: '1px solid #e2e8f0',
-    color: '#334155',
+    border: '1px solid rgba(239, 68, 68, 0.3)',
+    color: '#ef4444',
     padding: '0.6rem 1.2rem',
     borderRadius: '10px',
     cursor: 'pointer',
-    fontWeight: 500,
+    fontWeight: 600,
     transition: 'all 0.2s',
   },
   main: {
