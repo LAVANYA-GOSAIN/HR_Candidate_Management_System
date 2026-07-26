@@ -6,7 +6,10 @@ import { JobForm } from './JobForm'
 import { CandidateForm } from './CandidateForm'
 import { CandidateDetailsModal } from './CandidateDetailsModal'
 import { ScheduleInterviewModal } from './ScheduleInterviewModal'
+import { InterviewerFormModal } from './InterviewerFormModal'
+import { useConfigStore } from '../store/useConfigStore'
 import { JOB_STATUS, CANDIDATE_STATUS, CANDIDATE_STATUS_STYLES, INTERVIEW_EVENT_STATUS } from '../constants/status'
+
 import {
   LogOut,
   Users,
@@ -25,16 +28,22 @@ import {
   FolderPlus,
   Send,
   Calendar,
-  CheckCircle
+  CheckCircle,
+  UserCheck,
+  RefreshCw,
+  Mail,
+  X
 } from 'lucide-react'
 
-type Tab = 'candidates' | 'jobs' | 'interviews'
+type Tab = 'candidates' | 'jobs' | 'interviews' | 'interviewers'
 
 export function HrDashboard() {
   const navigate = useNavigate()
   const user = useAuthStore((state) => state.user)
   const profileId = useAuthStore((state) => state.profileId)
   const clearAuth = useAuthStore((state) => state.clearAuth)
+  const useTempPasswordOnboarding = useConfigStore((state) => state.useTempPasswordOnboarding)
+
 
   const [activeTab, setActiveTab] = useState<Tab>('candidates') // Default to candidates tab
   
@@ -89,6 +98,22 @@ export function HrDashboard() {
   const [editingInterview, setEditingInterview] = useState<any | null>(null)
   const [toastMessage, setToastMessage] = useState<string | null>(null)
 
+  // Interviewers Module State
+  const [interviewers, setInterviewers] = useState<any[]>([])
+  const [loadingInterviewers, setLoadingInterviewers] = useState(false)
+  const [interviewerSearchQuery, setInterviewerSearchQuery] = useState('')
+  const [interviewerFilterDept, setInterviewerFilterDept] = useState('')
+  const [interviewerFilterDesignation, setInterviewerFilterDesignation] = useState('')
+  const [interviewerFilterSkills, setInterviewerFilterSkills] = useState('')
+  const [isInterviewerModalOpen, setIsInterviewerModalOpen] = useState(false)
+  const [selectedInterviewer, setSelectedInterviewer] = useState<any | null>(null)
+  
+  // Assigned Interviews Modal State
+  const [assignedInterviewsModalOpen, setAssignedInterviewsModalOpen] = useState(false)
+  const [assignedInterviewsList, setAssignedInterviewsList] = useState<any[]>([])
+  const [assignedInterviewerName, setAssignedInterviewerName] = useState('')
+  const [assignedInterviewerEmail, setAssignedInterviewerEmail] = useState('')
+
   const showToast = (msg: string) => {
     setToastMessage(msg)
     setTimeout(() => setToastMessage(null), 4000)
@@ -101,7 +126,8 @@ export function HrDashboard() {
       const token = sessionData.session?.access_token
       if (!token) return
 
-      const response = await fetch('http://localhost:5001/api/hr/interviews', {
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/hr/interviews`, {
         headers: { Authorization: `Bearer ${token}` }
       })
       const data = await response.json()
@@ -215,9 +241,123 @@ export function HrDashboard() {
     fetchCandidateStats()
   }, [candidatePage, candidateSearchQuery, showArchivedCandidates])
 
+  const fetchInterviewers = async () => {
+    setLoadingInterviewers(true)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData.session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/hr/interviewers`, {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const data = await response.json()
+      if (data.success && data.interviewers) {
+        setInterviewers(data.interviewers)
+      }
+    } catch (err) {
+      console.error('Error fetching interviewers:', err)
+    } finally {
+      setLoadingInterviewers(false)
+    }
+  }
+
+  const handleToggleInterviewerStatus = async (id: string) => {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData.session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/hr/interviewers/${id}/toggle-status`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to toggle interviewer status.')
+      }
+      showToast('Interviewer status updated successfully.')
+      fetchInterviewers()
+    } catch (err: any) {
+      alert(err.message || 'Failed to toggle interviewer status.')
+    }
+  }
+
+  const handleResendInterviewerInvite = async (id: string) => {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData.session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/hr/interviewers/${id}/resend-invitation`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to resend invitation.')
+      }
+      showToast('Interviewer invitation email resent successfully.')
+      fetchInterviewers()
+    } catch (err: any) {
+      alert(err.message || 'Failed to resend invitation.')
+    }
+  }
+
+  const handleSendInterviewerReset = async (id: string) => {
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData.session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/hr/interviewers/${id}/reset-password`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const data = await response.json()
+      if (!response.ok) {
+        throw new Error(data.error || 'Failed to send password reset email.')
+      }
+      showToast('Interviewer password reset email sent successfully.')
+    } catch (err: any) {
+      alert(err.message || 'Failed to send password reset.')
+    }
+  }
+
+  const handleViewAssignedInterviews = async (interviewer: any) => {
+    setAssignedInterviewerName(interviewer.full_name)
+    setAssignedInterviewerEmail(interviewer.email)
+    try {
+      const { data: sessionData } = await supabase.auth.getSession()
+      const token = sessionData.session?.access_token
+      if (!token) return
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/hr/interviewers/${interviewer.id}`, {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      const data = await response.json()
+      if (data.success && data.interviews) {
+        setAssignedInterviewsList(data.interviews)
+        setAssignedInterviewsModalOpen(true)
+      } else {
+        alert(data.error || 'Failed to load assigned interviews.')
+      }
+    } catch (err) {
+      console.error('Error loading assigned interviews:', err)
+      alert('Error occurred while loading assigned interviews.')
+    }
+  }
+
   useEffect(() => {
     if (activeTab === 'interviews') {
       fetchInterviews()
+    } else if (activeTab === 'interviewers') {
+      fetchInterviewers()
     }
   }, [activeTab])
 
@@ -596,6 +736,13 @@ export function HrDashboard() {
           >
             <Calendar size={16} />
             <span>Interview Management</span>
+          </button>
+          <button
+            onClick={() => setActiveTab('interviewers')}
+            style={activeTab === 'interviewers' ? styles.tabActive : styles.tab}
+          >
+            <UserCheck size={16} />
+            <span>Interviewer Management</span>
           </button>
         </div>
 
@@ -987,7 +1134,7 @@ export function HrDashboard() {
               </div>
             )}
           </section>
-        ) : (
+        ) : activeTab === 'interviews' ? (
           <section style={styles.jobsSection}>
             <div style={styles.jobsHeader}>
               <div>
@@ -1141,7 +1288,8 @@ export function HrDashboard() {
                                 const { data: sessionData } = await supabase.auth.getSession()
                                 const token = sessionData.session?.access_token
                                 if (!token) return
-                                const res = await fetch(`http://localhost:5001/api/hr/interviews/${intObj.id}/no-show`, {
+                                const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+                                const res = await fetch(`${backendUrl}/api/hr/interviews/${intObj.id}/no-show`, {
                                   method: 'POST',
                                   headers: { Authorization: `Bearer ${token}` }
                                 })
@@ -1163,7 +1311,8 @@ export function HrDashboard() {
                                 const { data: sessionData } = await supabase.auth.getSession()
                                 const token = sessionData.session?.access_token
                                 if (!token) return
-                                const res = await fetch(`http://localhost:5001/api/hr/interviews/${intObj.id}`, {
+                                const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+                                const res = await fetch(`${backendUrl}/api/hr/interviews/${intObj.id}`, {
                                   method: 'DELETE',
                                   headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
                                   body: JSON.stringify({ reason })
@@ -1191,6 +1340,212 @@ export function HrDashboard() {
                     </div>
                   )
                 })}
+              </div>
+            )}
+          </section>
+        ) : (
+          /* Interviewers Management Console Tab */
+          <section style={styles.jobsSection}>
+            <div style={styles.jobsHeader}>
+              <div>
+                <h2 style={{ fontSize: '1.25rem', fontWeight: 700, margin: 0, color: '#0f172a' }}>Interviewer Directory</h2>
+                <p style={{ fontSize: '0.85rem', color: '#64748b', margin: '4px 0 0 0' }}>Invite, manage, and configure interviewer profiles and credentials.</p>
+              </div>
+              <button
+                onClick={() => {
+                  setSelectedInterviewer(null)
+                  setIsInterviewerModalOpen(true)
+                }}
+                style={styles.createBtn}
+              >
+                <Plus size={16} />
+                <span>Add Interviewer</span>
+              </button>
+            </div>
+
+            {/* Search & Filters */}
+            <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', margin: '1.25rem 0', alignItems: 'center' }}>
+              <div style={{ ...styles.searchBarContainer, flex: 1, minWidth: '220px' }}>
+                <Search size={18} style={styles.searchIcon} />
+                <input
+                  type="text"
+                  placeholder="Search by Name..."
+                  value={interviewerSearchQuery}
+                  onChange={(e) => setInterviewerSearchQuery(e.target.value)}
+                  style={styles.searchInput}
+                />
+              </div>
+              <input
+                type="text"
+                placeholder="Filter by Department..."
+                value={interviewerFilterDept}
+                onChange={(e) => setInterviewerFilterDept(e.target.value)}
+                style={{ padding: '0.6rem 1rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', outline: 'none', backgroundColor: '#ffffff', minWidth: '150px' }}
+              />
+              <input
+                type="text"
+                placeholder="Filter by Designation..."
+                value={interviewerFilterDesignation}
+                onChange={(e) => setInterviewerFilterDesignation(e.target.value)}
+                style={{ padding: '0.6rem 1rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', outline: 'none', backgroundColor: '#ffffff', minWidth: '150px' }}
+              />
+              <input
+                type="text"
+                placeholder="Filter by Skills..."
+                value={interviewerFilterSkills}
+                onChange={(e) => setInterviewerFilterSkills(e.target.value)}
+                style={{ padding: '0.6rem 1rem', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '0.88rem', outline: 'none', backgroundColor: '#ffffff', minWidth: '150px' }}
+              />
+            </div>
+
+            {toastMessage && (
+              <div style={{ backgroundColor: '#f0fdf4', border: '1px solid #bbf7d0', color: '#166534', padding: '0.75rem 1rem', borderRadius: '8px', marginBottom: '1rem', display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 500 }}>
+                <CheckCircle size={18} />
+                <span>{toastMessage}</span>
+              </div>
+            )}
+
+            {loadingInterviewers ? (
+              <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b' }}>Loading interviewer directory...</div>
+            ) : interviewers.length === 0 ? (
+              <div style={{ padding: '3rem', textAlign: 'center', color: '#64748b', backgroundColor: '#ffffff', border: '1px dashed #cbd5e1', borderRadius: '12px' }}>
+                <Users size={40} style={{ color: '#94a3b8', marginBottom: '8px' }} />
+                <h3>No Interviewers Added Yet</h3>
+                <p>Click 'Add Interviewer' to invite panel members to the recruitment portal.</p>
+              </div>
+            ) : (
+              <div style={{ backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', overflow: 'hidden' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'left' as const }}>
+                  <thead>
+                    <tr style={{ backgroundColor: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+                      <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Name</th>
+                      <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Department</th>
+                      <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Designation</th>
+                      <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase' }}>Primary Skills</th>
+                      <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', textAlign: 'center' }}>Upcoming Interviews</th>
+                      <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', textAlign: 'center' }}>Status</th>
+                      {!useTempPasswordOnboarding && (
+                        <>
+                          <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', textAlign: 'center' }}>Invitation</th>
+                          <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', textAlign: 'center' }}>Invitation Sent</th>
+                        </>
+                      )}
+                      <th style={{ padding: '14px 20px', fontSize: '0.8rem', fontWeight: 700, color: '#475569', textTransform: 'uppercase', textAlign: 'right' }}>Actions</th>
+
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {interviewers
+                      .filter(i => {
+                        const matchesName = !interviewerSearchQuery || (i.full_name && i.full_name.toLowerCase().includes(interviewerSearchQuery.toLowerCase()))
+                        const matchesDept = !interviewerFilterDept || (i.department && i.department.toLowerCase().includes(interviewerFilterDept.toLowerCase()))
+                        const matchesDesig = !interviewerFilterDesignation || (i.designation && i.designation.toLowerCase().includes(interviewerFilterDesignation.toLowerCase()))
+                        const matchesSkills = !interviewerFilterSkills || (i.skills && i.skills.toLowerCase().includes(interviewerFilterSkills.toLowerCase()))
+                        return matchesName && matchesDept && matchesDesig && matchesSkills
+                      })
+                      .map((item) => {
+                        const isAccepted = item.invitation_status === 'ACCEPTED'
+                        const isExpired = item.invitation_status === 'EXPIRED'
+                        const isActive = item.is_active
+
+                        return (
+                          <tr key={item.id} style={{ borderBottom: '1px solid #f1f5f9' }}>
+                            <td style={{ padding: '14px 20px' }}>
+                              <div style={{ fontWeight: 600, color: '#0f172a' }}>{item.full_name}</div>
+                            </td>
+                            <td style={{ padding: '14px 20px', color: '#334155', fontWeight: 500 }}>{item.department}</td>
+                            <td style={{ padding: '14px 20px', color: '#334155' }}>{item.designation}</td>
+                            <td style={{ padding: '14px 20px' }}>
+                              {item.skills ? (
+                                <div style={{ display: 'flex', gap: '4px', flexWrap: 'wrap' }}>
+                                  {item.skills.split(',').map((skill: string, index: number) => (
+                                    <span key={index} style={{ padding: '3px 8px', backgroundColor: '#f1f5f9', color: '#475569', borderRadius: '4px', fontSize: '0.75rem', fontWeight: 500 }}>
+                                      {skill.trim()}
+                                    </span>
+                                  ))}
+                                </div>
+                              ) : (
+                                <span style={{ color: '#94a3b8', fontSize: '0.825rem', fontStyle: 'italic' }}>None specified</span>
+                              )}
+                            </td>
+                            <td style={{ padding: '14px 20px', textAlign: 'center' }}>
+                              <span style={{ display: 'inline-block', padding: '3px 8px', borderRadius: '12px', backgroundColor: item.activeInterviewsCount > 0 ? 'rgba(79, 91, 213, 0.08)' : '#f1f5f9', color: item.activeInterviewsCount > 0 ? '#4F5BD5' : '#64748b', fontSize: '0.82rem', fontWeight: 700 }}>
+                                {item.activeInterviewsCount}
+                              </span>
+                            </td>
+                            <td style={{ padding: '14px 20px', textAlign: 'center' }}>
+                              <span style={{ display: 'inline-flex', alignItems: 'center', padding: '3px 8px', borderRadius: '12px', backgroundColor: isActive ? '#ecfdf5' : '#fef2f2', color: isActive ? '#10b981' : '#ef4444', fontSize: '0.78rem', fontWeight: 700 }}>
+                                {isActive ? 'Active' : 'Disabled'}
+                              </span>
+                            </td>
+                            {!useTempPasswordOnboarding && (
+                              <>
+                                <td style={{ padding: '14px 20px', textAlign: 'center' }}>
+                                  <span style={{ display: 'inline-flex', alignItems: 'center', padding: '3px 8px', borderRadius: '12px', backgroundColor: isAccepted ? '#eff6ff' : (isExpired ? '#fef2f2' : '#fefaf0'), color: isAccepted ? '#3b82f6' : (isExpired ? '#ef4444' : '#f59e0b'), fontSize: '0.78rem', fontWeight: 700 }}>
+                                    {item.invitation_status || 'PENDING'}
+                                  </span>
+                                </td>
+                                <td style={{ padding: '14px 20px', textAlign: 'center', color: '#64748b', fontSize: '0.85rem' }}>
+                                  {item.invitation_sent_at ? new Date(item.invitation_sent_at).toLocaleDateString('en-US', {
+                                    day: 'numeric',
+                                    month: 'short',
+                                    year: 'numeric'
+                                  }) : '—'}
+                                </td>
+                              </>
+                            )}
+                            <td style={{ padding: '14px 20px', textAlign: 'right' }}>
+
+                              <div style={{ display: 'flex', gap: '8px', justifyContent: 'flex-end', alignItems: 'center' }}>
+                                <button
+                                  onClick={() => handleViewAssignedInterviews(item)}
+                                  style={{ padding: '5px 10px', borderRadius: '6px', border: '1px solid #cbd5e1', backgroundColor: '#ffffff', color: '#334155', fontSize: '0.78rem', fontWeight: 600, cursor: 'pointer' }}
+                                  title="View Assigned Interviews"
+                                >
+                                  Interviews
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setSelectedInterviewer(item)
+                                    setIsInterviewerModalOpen(true)
+                                  }}
+                                  style={{ padding: '5px', borderRadius: '6px', border: 'none', backgroundColor: '#f1f5f9', color: '#475569', cursor: 'pointer' }}
+                                  title="Edit Profile"
+                                >
+                                  <Edit2 size={14} />
+                                </button>
+                                <button
+                                  onClick={() => handleToggleInterviewerStatus(item.id)}
+                                  style={{ padding: '5px', borderRadius: '6px', border: 'none', backgroundColor: isActive ? '#fef2f2' : '#ecfdf5', color: isActive ? '#ef4444' : '#10b981', cursor: 'pointer' }}
+                                  title={isActive ? 'Disable Account' : 'Enable Account'}
+                                >
+                                  <Power size={14} />
+                                </button>
+                                {!useTempPasswordOnboarding && (
+                                  <button
+                                    onClick={() => handleResendInterviewerInvite(item.id)}
+                                    disabled={isAccepted}
+                                    style={{ padding: '5px', borderRadius: '6px', border: 'none', backgroundColor: isAccepted ? '#f1f5f9' : '#fffbeb', color: isAccepted ? '#94a3b8' : '#f59e0b', cursor: isAccepted ? 'not-allowed' : 'pointer' }}
+                                    title={isAccepted ? 'Invitation already accepted' : 'Resend Invitation'}
+                                  >
+                                    <RefreshCw size={14} />
+                                  </button>
+                                )}
+
+                                <button
+                                  onClick={() => handleSendInterviewerReset(item.id)}
+                                  style={{ padding: '5px', borderRadius: '6px', border: 'none', backgroundColor: '#f0fdf4', color: '#10b981', cursor: 'pointer' }}
+                                  title="Send Password Reset Email"
+                                >
+                                  <Mail size={14} />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                  </tbody>
+                </table>
               </div>
             )}
           </section>
@@ -1406,6 +1761,76 @@ export function HrDashboard() {
                 style={{ ...styles.submitBtn, backgroundColor: '#ef4444' }}
               >
                 Delete Permanently
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      {/* Interviewer Form Modal */}
+      {isInterviewerModalOpen && (
+        <InterviewerFormModal
+          isOpen={isInterviewerModalOpen}
+          onClose={() => {
+            setIsInterviewerModalOpen(false)
+            setSelectedInterviewer(null)
+          }}
+          onSave={() => {
+            showToast(selectedInterviewer ? 'Interviewer details updated.' : 'Interviewer invited successfully.')
+            fetchInterviewers()
+          }}
+          interviewer={selectedInterviewer}
+        />
+      )}
+
+      {/* Assigned Interviews Detail Modal */}
+      {assignedInterviewsModalOpen && (
+        <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.4)', backdropFilter: 'blur(4px)', display: 'flex', alignItems: 'center', justifyContent: 'center', zIndex: 2000, padding: '20px' }}>
+          <div style={{ backgroundColor: '#ffffff', borderRadius: '16px', border: '1px solid #e2e8f0', width: '100%', maxWidth: '600px', boxShadow: '0 20px 25px -5px rgba(0,0,0,0.1)', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
+            <header style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '20px 24px', borderBottom: '1px solid #f1f5f9' }}>
+              <div>
+                <h3 style={{ fontSize: '1.1rem', fontWeight: 700, color: '#0f172a', margin: 0 }}>Assigned Interviews — {assignedInterviewerName}</h3>
+                {assignedInterviewerEmail && (
+                  <p style={{ fontSize: '0.825rem', color: '#64748b', margin: '4px 0 0 0', fontWeight: 500 }}>Email: {assignedInterviewerEmail}</p>
+                )}
+              </div>
+              <button onClick={() => setAssignedInterviewsModalOpen(false)} style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: '#64748b', display: 'flex', alignItems: 'center', padding: '4px' }}>
+                <X size={20} />
+              </button>
+            </header>
+            <div style={{ padding: '24px', maxHeight: '400px', overflowY: 'auto' }}>
+              {assignedInterviewsList.length === 0 ? (
+                <div style={{ textAlign: 'center', color: '#64748b', padding: '2rem' }}>
+                  <p style={{ margin: 0, fontSize: '0.95rem' }}>No interviews currently assigned to this interviewer.</p>
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+                  {assignedInterviewsList.map((item) => {
+                    const candName = item.candidates ? `${item.candidates.first_name} ${item.candidates.last_name}` : 'Unknown Candidate'
+                    const jobTitle = item.jobs?.job_title || 'Unknown Position'
+                    const dateStr = item.scheduled_date ? new Date(item.scheduled_date).toLocaleString() : 'Not set'
+                    const statusBadgeBg = item.status === 'COMPLETED' ? '#ecfdf5' : (item.status === 'CANCELLED' || item.status === 'NO_SHOW' ? '#fef2f2' : '#eff6ff')
+                    const statusBadgeColor = item.status === 'COMPLETED' ? '#10b981' : (item.status === 'CANCELLED' || item.status === 'NO_SHOW' ? '#ef4444' : '#3b82f6')
+
+                    return (
+                      <div key={item.id} style={{ padding: '16px', border: '1px solid #f1f5f9', backgroundColor: '#f8fafc', borderRadius: '10px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                        <div>
+                          <div style={{ fontWeight: 600, color: '#0f172a', fontSize: '0.92rem' }}>{candName}</div>
+                          <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: '2px' }}>Position: {jobTitle}</div>
+                          <div style={{ fontSize: '0.8rem', color: '#475569', marginTop: '4px', fontWeight: 500 }}>Time: {dateStr}</div>
+                        </div>
+                        <span style={{ padding: '4px 10px', borderRadius: '9999px', backgroundColor: statusBadgeBg, color: statusBadgeColor, fontSize: '0.78rem', fontWeight: 700, border: '1px solid rgba(0,0,0,0.02)' }}>
+                          {item.status}
+                        </span>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+            <footer style={{ borderTop: '1px solid #f1f5f9', padding: '16px 24px', display: 'flex', justifyContent: 'flex-end', backgroundColor: '#f8fafc' }}>
+              <button onClick={() => setAssignedInterviewsModalOpen(false)} style={{ padding: '8px 16px', backgroundColor: '#ffffff', border: '1px solid #cbd5e1', color: '#475569', borderRadius: '8px', fontSize: '0.85rem', fontWeight: 600, cursor: 'pointer' }}>
+                Close
               </button>
             </footer>
           </div>

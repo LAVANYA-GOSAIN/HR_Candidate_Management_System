@@ -69,7 +69,8 @@ export function LoginPage() {
       const userRole = profile.role.toUpperCase()
 
       // 3. Set Zustand state immediately
-      setAuth(data.user, profile.role, profile.id)
+      const isPwdChangeRequired = !!profile.is_password_change_required
+      setAuth(data.user, profile.role, profile.id, isPwdChangeRequired)
       setSuccessMessage('Login successful! Redirecting...')
 
       // 4. Redirect automatically based on user's database role

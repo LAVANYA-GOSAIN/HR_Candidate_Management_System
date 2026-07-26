@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabase'
 import { useAuthStore } from '../store/useAuthStore'
 import { INTERVIEW_EVENT_STATUS } from '../constants/status'
+import { ChangePasswordOverlay } from './ChangePasswordOverlay'
 import {
   LogOut,
   ClipboardList,
@@ -23,12 +24,19 @@ type SubTab = 'TODAY' | 'UPCOMING' | 'COMPLETED'
 export function InterviewerDashboard() {
   const navigate = useNavigate()
   const user = useAuthStore((state) => state.user)
+  const isPasswordChangeRequired = useAuthStore((state) => state.isPasswordChangeRequired)
+  const profileId = useAuthStore((state) => state.profileId)
   const clearAuth = useAuthStore((state) => state.clearAuth)
 
   const [activeSubTab, setActiveSubTab] = useState<SubTab>('TODAY')
   const [interviews, setInterviews] = useState<any[]>([])
   const [loading, setLoading] = useState(false)
   const [selectedInterview, setSelectedInterview] = useState<any | null>(null)
+  const [fullName, setFullName] = useState('')
+
+  if (isPasswordChangeRequired) {
+    return <ChangePasswordOverlay />
+  }
   
   // Feedback Form state
   const [technicalScore, setTechnicalScore] = useState(4)
@@ -60,9 +68,23 @@ export function InterviewerDashboard() {
     try {
       const { data: sessionData } = await supabase.auth.getSession()
       const token = sessionData.session?.access_token
+      
       if (!token) return
 
-      const res = await fetch('http://localhost:5001/api/interviewer/interviews', {
+      // Load full name of interviewer
+      if (profileId) {
+        const { data: profile } = await supabase
+          .from('profiles')
+          .select('full_name')
+          .eq('id', profileId)
+          .maybeSingle()
+        if (profile?.full_name) {
+          setFullName(profile.full_name)
+        }
+      }
+
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const res = await fetch(`${backendUrl}/api/interviewer/interviews`, {
         headers: { Authorization: `Bearer ${token}` }
       })
       const data = await res.json()
@@ -78,7 +100,7 @@ export function InterviewerDashboard() {
 
   useEffect(() => {
     fetchAssignedInterviews()
-  }, [])
+  }, [profileId])
 
   const openEvaluationModal = (item: any) => {
     setSelectedInterview(item)
@@ -133,7 +155,8 @@ export function InterviewerDashboard() {
         feedback: feedbackText.trim()
       }
 
-      const res = await fetch(`http://localhost:5001/api/interviewer/interviews/${selectedInterview.interview.id}/feedback`, {
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const res = await fetch(`${backendUrl}/api/interviewer/interviews/${selectedInterview.interview.id}/feedback`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -161,20 +184,46 @@ export function InterviewerDashboard() {
   }
 
   // Filtered lists
-  const todayStr = new Date().toISOString().slice(0, 10)
-  
+  const now = new Date()
+  const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`
+
   const todayInterviews = interviews.filter(item => {
-    const dStr = new Date(item.interview?.scheduled_date).toISOString().slice(0, 10)
-    return dStr === todayStr && item.interview?.status !== 'CANCELLED'
+    if (!item.interview?.scheduled_date) return false;
+    try {
+      const d = new Date(item.interview.scheduled_date);
+      if (isNaN(d.getTime())) return false;
+      const localYear = d.getFullYear();
+      const localMonth = String(d.getMonth() + 1).padStart(2, '0');
+      const localDay = String(d.getDate()).padStart(2, '0');
+      const dStr = `${localYear}-${localMonth}-${localDay}`;
+      const isCompleted = item.interview?.status === 'COMPLETED' || Boolean(item.feedback);
+      const isCancelled = item.interview?.status === 'CANCELLED';
+      // Include SCHEDULED and RESCHEDULED in today/past if not cancelled/completed
+      return dStr <= todayStr && !isCompleted && !isCancelled;
+    } catch (e) {
+      return false;
+    }
   })
 
   const upcomingInterviews = interviews.filter(item => {
-    const dStr = new Date(item.interview?.scheduled_date).toISOString().slice(0, 10)
-    return dStr > todayStr && item.interview?.status !== 'CANCELLED'
+    if (!item.interview?.scheduled_date) return false;
+    try {
+      const d = new Date(item.interview.scheduled_date);
+      if (isNaN(d.getTime())) return false;
+      const localYear = d.getFullYear();
+      const localMonth = String(d.getMonth() + 1).padStart(2, '0');
+      const localDay = String(d.getDate()).padStart(2, '0');
+      const dStr = `${localYear}-${localMonth}-${localDay}`;
+      const isCompleted = item.interview?.status === 'COMPLETED' || Boolean(item.feedback);
+      const isCancelled = item.interview?.status === 'CANCELLED';
+      return dStr > todayStr && !isCompleted && !isCancelled;
+    } catch (e) {
+      return false;
+    }
   })
 
   const completedInterviews = interviews.filter(item => {
-    return item.interview?.status === 'COMPLETED' || Boolean(item.feedback)
+    return item.interview?.status === 'COMPLETED' || Boolean(item.feedback);
   })
 
   const displayedInterviews = activeSubTab === 'TODAY' 
@@ -190,7 +239,7 @@ export function InterviewerDashboard() {
           <div style={styles.avatar}>INT</div>
           <div>
             <h1 style={styles.title}>Interviewer Evaluation Workspace</h1>
-            <p style={styles.subtitle}>Logged in as: {user?.email}</p>
+            <p style={styles.subtitle}>Welcome, {fullName || user?.email}</p>
           </div>
         </div>
         <button onClick={handleLogout} style={styles.logoutBtn} aria-label="Sign Out">

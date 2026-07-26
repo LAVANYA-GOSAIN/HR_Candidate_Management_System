@@ -14,6 +14,13 @@ async function getHydratedInterview(supabase, interviewId) {
 
     if (intErr || !interview) return null;
 
+    // Map schema columns to legacy frontend expectations
+    interview.scheduled_date = interview.interview_date;
+    interview.mode = interview.interview_mode;
+    interview.location = interview.interview_location;
+    interview.meeting_link = interview.interview_mode === 'ONLINE' ? interview.interview_location : null;
+    interview.notes = interview.internal_notes;
+
     // Fetch Candidate
     const { data: candidate } = await supabase
       .from('candidates')
@@ -91,7 +98,7 @@ async function scheduleInterview(supabase, { candidateId, jobId, scheduledBy, in
 
     const { data: panelConflicts } = await supabase
       .from('interview_panel')
-      .select('interview_id, interviews!inner(id, scheduled_date, duration_minutes, status)')
+      .select('interview_id, interviews!inner(id, interview_date, duration_minutes, status)')
       .in('interviewer_id', panelInterviewerIds)
       .in('interviews.status', [INTERVIEW_STATUS.SCHEDULED, INTERVIEW_STATUS.RESCHEDULED]);
 
@@ -99,7 +106,7 @@ async function scheduleInterview(supabase, { candidateId, jobId, scheduledBy, in
       for (const item of panelConflicts) {
         const intObj = item.interviews;
         if (intObj) {
-          const itemStart = new Date(intObj.scheduled_date).getTime();
+          const itemStart = new Date(intObj.interview_date).getTime();
           const itemEnd = itemStart + (intObj.duration_minutes || 45) * 60 * 1000;
           if (startTime < itemEnd && endTime > itemStart) {
             return { error: 'Selected interviewer already has another interview during this time.', statusCode: 409 };
@@ -112,17 +119,15 @@ async function scheduleInterview(supabase, { candidateId, jobId, scheduledBy, in
     const interviewPayload = {
       candidate_id: candidateId,
       job_id: jobId,
-      scheduled_by: scheduledBy,
+      interviewer_id: panelInterviewerIds[0],
       status: INTERVIEW_STATUS.SCHEDULED,
       interview_type: interviewType || 'TECHNICAL',
-      mode: mode || 'ONLINE',
-      meeting_link: meetingLink || null,
-      location: location || null,
-      scheduled_date: new Date(scheduledDate).toISOString(),
+      interview_mode: mode || 'ONLINE',
+      interview_location: (mode === 'ONLINE' ? meetingLink : location) || null,
+      interview_date: new Date(scheduledDate).toISOString(),
       duration_minutes: durationMinutes || 45,
-      notes: notes || null,
-      created_at: new Date().toISOString(),
-      updated_at: new Date().toISOString()
+      internal_notes: notes || null,
+      created_at: new Date().toISOString()
     };
 
     const { data: newInterview, error: insertErr } = await supabase
@@ -139,8 +144,7 @@ async function scheduleInterview(supabase, { candidateId, jobId, scheduledBy, in
     // 7. Insert Interview Panel entries
     const panelPayloads = panelInterviewerIds.map(interviewerId => ({
       interview_id: newInterview.id,
-      interviewer_id: interviewerId,
-      role: 'PANEL_MEMBER'
+      interviewer_id: interviewerId
     }));
 
     const { error: panelErr } = await supabase
@@ -210,14 +214,13 @@ async function rescheduleInterview(supabase, interviewId, { scheduledDate, durat
     }
 
     const updatePayload = {
-      scheduled_date: new Date(scheduledDate).toISOString(),
+      interview_date: new Date(scheduledDate).toISOString(),
       duration_minutes: durationMinutes || interview.duration_minutes,
-      mode: mode || interview.mode,
-      meeting_link: meetingLink !== undefined ? meetingLink : interview.meeting_link,
-      location: location !== undefined ? location : interview.location,
-      notes: notes !== undefined ? notes : interview.notes,
-      status: INTERVIEW_STATUS.RESCHEDULED,
-      updated_at: new Date().toISOString()
+      interviewer_id: panelInterviewerIds && panelInterviewerIds.length > 0 ? panelInterviewerIds[0] : interview.interviewer_id,
+      interview_mode: mode || interview.interview_mode || interview.mode,
+      interview_location: (mode === 'ONLINE' ? (meetingLink !== undefined ? meetingLink : (interview.meeting_link || interview.interview_location)) : (location !== undefined ? location : (interview.interview_location || interview.location))) || null,
+      internal_notes: notes !== undefined ? notes : (interview.internal_notes || interview.notes),
+      status: INTERVIEW_STATUS.RESCHEDULED
     };
 
     const { error: updateErr } = await supabase
@@ -233,8 +236,7 @@ async function rescheduleInterview(supabase, interviewId, { scheduledDate, durat
       await supabase.from('interview_panel').delete().eq('interview_id', interviewId);
       const panelPayloads = panelInterviewerIds.map(id => ({
         interview_id: interviewId,
-        interviewer_id: id,
-        role: 'PANEL_MEMBER'
+        interviewer_id: id
       }));
       await supabase.from('interview_panel').insert(panelPayloads);
     }
@@ -276,11 +278,7 @@ async function cancelInterview(supabase, interviewId, cancelledBy, cancellationR
     const { error: cancelErr } = await supabase
       .from('interviews')
       .update({
-        status: INTERVIEW_STATUS.CANCELLED,
-        cancellation_reason: cancellationReason || 'Cancelled by HR',
-        cancelled_by: cancelledBy,
-        cancelled_at: new Date().toISOString(),
-        updated_at: new Date().toISOString()
+        status: INTERVIEW_STATUS.CANCELLED
       })
       .eq('id', interviewId);
 
@@ -319,8 +317,7 @@ async function markNoShow(supabase, interviewId, markedBy) {
     const { error: noShowErr } = await supabase
       .from('interviews')
       .update({
-        status: INTERVIEW_STATUS.NO_SHOW,
-        updated_at: new Date().toISOString()
+        status: INTERVIEW_STATUS.NO_SHOW
       })
       .eq('id', interviewId);
 
@@ -425,8 +422,7 @@ async function submitInterviewFeedback(supabase, interviewId, interviewerId, { t
       await supabase
         .from('interviews')
         .update({
-          status: INTERVIEW_STATUS.COMPLETED,
-          updated_at: new Date().toISOString()
+          status: INTERVIEW_STATUS.COMPLETED
         })
         .eq('id', interviewId);
 
@@ -456,7 +452,7 @@ async function getHRInterviews(supabase) {
     const { data: interviews } = await supabase
       .from('interviews')
       .select('id')
-      .order('scheduled_date', { ascending: true });
+      .order('interview_date', { ascending: true });
 
     if (!interviews || interviews.length === 0) {
       return { success: true, interviews: [] };
@@ -489,7 +485,7 @@ async function getInterviewerInterviews(supabase, interviewerId) {
       .from('interviews')
       .select('id')
       .in('id', intIds)
-      .order('scheduled_date', { ascending: true });
+      .order('interview_date', { ascending: true });
 
     if (!interviews || interviews.length === 0) {
       return { success: true, interviews: [] };
@@ -501,7 +497,7 @@ async function getInterviewerInterviews(supabase, interviewerId) {
     const filteredList = list.filter(Boolean).map(item => {
       let ownFeedback = null;
       if (Array.isArray(item.feedback)) {
-        ownFeedback = item.feedback.find((f: any) => f.interviewer_id === interviewerId) || null;
+        ownFeedback = item.feedback.find((f) => f.interviewer_id === interviewerId) || null;
       } else if (item.feedback && item.feedback.interviewer_id === interviewerId) {
         ownFeedback = item.feedback;
       }
@@ -537,7 +533,7 @@ async function getCandidateInterviews(supabase, candidateProfileId) {
       .from('interviews')
       .select('id')
       .eq('candidate_id', candidate.id)
-      .order('scheduled_date', { ascending: true });
+      .order('interview_date', { ascending: true });
 
     if (!interviews || interviews.length === 0) {
       return { success: true, interviews: [] };

@@ -5,8 +5,10 @@ interface AuthState {
   user: User | null
   role: string | null
   profileId: string | null
+  isPasswordChangeRequired: boolean
   loading: boolean
-  setAuth: (user: User | null, role: string | null, profileId: string | null) => void
+  setAuth: (user: User | null, role: string | null, profileId: string | null, isPasswordChangeRequired?: boolean) => void
+  setPasswordChangeRequired: (required: boolean) => void
   clearAuth: () => void
   setLoading: (loading: boolean) => void
 }
@@ -15,8 +17,11 @@ export const useAuthStore = create<AuthState>((set) => ({
   user: null,
   role: null,
   profileId: null,
+  isPasswordChangeRequired: false,
   loading: true,
-  setAuth: (user, role, profileId) => set({ user, role, profileId, loading: false }),
-  clearAuth: () => set({ user: null, role: null, profileId: null, loading: false }),
+  setAuth: (user, role, profileId, isPasswordChangeRequired = false) => 
+    set({ user, role, profileId, isPasswordChangeRequired, loading: false }),
+  setPasswordChangeRequired: (required) => set({ isPasswordChangeRequired: required }),
+  clearAuth: () => set({ user: null, role: null, profileId: null, isPasswordChangeRequired: false, loading: false }),
   setLoading: (loading) => set({ loading }),
 }))

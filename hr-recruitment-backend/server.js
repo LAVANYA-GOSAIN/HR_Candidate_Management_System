@@ -11,6 +11,9 @@ const aiVerificationService = require('./services/aiVerificationService');
 const panVerificationService = require('./services/panVerificationService');
 const { logCandidateStatusAudit, transitionCandidateStatus } = require('./services/candidateStatusService');
 const interviewService = require('./services/interviewService');
+const appConfigRoutes = require('./routes/appConfigRoutes');
+const onboardingService = require('./services/onboarding/onboardingFactory');
+
 
 const SINGLE_DOCUMENT_TYPES = [
   'PROFILE_PHOTO',
@@ -34,6 +37,8 @@ const PORT = process.env.PORT || 5050;
 
 app.use(cors());
 app.use(express.json());
+app.use('/api', appConfigRoutes);
+
 
 // Initialize Supabase Admin Client using Service Role Key
 const supabaseUrl = process.env.SUPABASE_URL?.trim();
@@ -549,7 +554,6 @@ async function requireAuth(req, res, next) {
   try {
     const { data: { user }, error: authError } = await supabase.auth.getUser(tokenStr);
     if (authError || !user) {
-      console.error("Auth verification failed:", authError);
       return res.status(401).json({ error: 'Unauthorized: Invalid authentication session.' });
     }
 
@@ -570,6 +574,35 @@ async function requireAuth(req, res, next) {
   } catch (err) {
     console.error("Auth middleware error:", err);
     return res.status(500).json({ error: 'Internal server error during authentication.' });
+  }
+}
+
+// Middleware to verify profile is active (for HR/Interviewer paths)
+async function requireActiveProfile(req, res, next) {
+  if (!req.profile || !req.profile.id) {
+    return res.status(401).json({ error: 'Unauthorized: Authentication profile missing.' });
+  }
+
+  try {
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('is_active')
+      .eq('id', req.profile.id)
+      .maybeSingle();
+
+    if (profileError || !profile) {
+      console.error("Active profile lookup failed:", profileError);
+      return res.status(401).json({ error: 'Unauthorized: Profile not found.' });
+    }
+
+    if (profile.is_active === false) {
+      return res.status(403).json({ error: 'Access denied: This user account is inactive. Please contact an HR administrator.' });
+    }
+
+    next();
+  } catch (err) {
+    console.error("Active profile check error:", err);
+    return res.status(500).json({ error: 'Internal server error during active account check.' });
   }
 }
 
@@ -2208,26 +2241,6 @@ app.get('/api/candidate/:candidateId/status-audit', requireAuth, async (req, res
 // INTERVIEW MANAGEMENT API ENDPOINTS
 // ==========================================================================
 
-// GET /api/hr/interviewers (HR Only: fetch available interviewers for panel selection)
-app.get('/api/hr/interviewers', requireAuth, async (req, res) => {
-  try {
-    if (req.profile.role !== USER_ROLES.HR) {
-      return res.status(403).json({ error: 'Forbidden: Only HR can fetch interviewer profiles.' });
-    }
-    const { data: interviewers, error } = await supabase
-      .from('profiles')
-      .select('id, full_name, email, role')
-      .eq('role', USER_ROLES.INTERVIEWER);
-
-    if (error) {
-      return res.status(500).json({ error: 'Failed to fetch interviewers.' });
-    }
-    return res.json({ success: true, interviewers: interviewers || [] });
-  } catch (err) {
-    console.error("Error in GET /api/hr/interviewers:", err);
-    return res.status(500).json({ error: 'Internal server error' });
-  }
-});
 
 // POST /api/hr/interviews (HR Only: schedule new interview)
 app.post('/api/hr/interviews', requireAuth, async (req, res) => {
@@ -2348,7 +2361,7 @@ app.get('/api/hr/interviews', requireAuth, async (req, res) => {
 });
 
 // GET /api/interviewer/interviews (Interviewer Only: list assigned interviews)
-app.get('/api/interviewer/interviews', requireAuth, async (req, res) => {
+app.get('/api/interviewer/interviews', requireAuth, requireActiveProfile, async (req, res) => {
   try {
     if (req.profile.role !== USER_ROLES.INTERVIEWER && req.profile.role !== USER_ROLES.HR) {
       return res.status(403).json({ error: 'Forbidden: Only Interviewers can access interviewer workspace.' });
@@ -2379,7 +2392,7 @@ app.get('/api/candidate/interviews', requireAuth, async (req, res) => {
 });
 
 // POST /api/interviewer/interviews/:id/feedback (Interviewer Only: HR cannot submit feedback)
-app.post('/api/interviewer/interviews/:id/feedback', requireAuth, async (req, res) => {
+app.post('/api/interviewer/interviews/:id/feedback', requireAuth, requireActiveProfile, async (req, res) => {
   try {
     if (req.profile.role === USER_ROLES.HR) {
       return res.status(403).json({ error: 'Forbidden: HR cannot submit interviewer evaluation feedback.' });
@@ -2403,6 +2416,419 @@ app.post('/api/interviewer/interviews/:id/feedback', requireAuth, async (req, re
     return res.json(result);
   } catch (err) {
     console.error("Error in POST /api/interviewer/interviews/:id/feedback:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// --- INTERVIEWER MANAGEMENT APIS (HR ONLY & INTERVIEWER) ---
+
+// Helper to log administrative system audits
+async function logSystemAudit(performedBy, actionType, entityType, entityId, details) {
+  try {
+    const { error } = await supabase
+      .from('system_audit_logs')
+      .insert([{
+        performed_by: performedBy,
+        action_type: actionType,
+        entity_type: entityType,
+        entity_id: entityId,
+        details: details
+      }]);
+    if (error) {
+      console.error(">>> [SYSTEM AUDIT] Error inserting system audit:", error);
+    }
+  } catch (err) {
+    console.error(">>> [SYSTEM AUDIT] Exception in logSystemAudit:", err);
+  }
+}
+
+// 1. POST /api/hr/interviewers - Create Interviewer
+app.post('/api/hr/interviewers', requireAuth, requireActiveProfile, async (req, res) => {
+  if (req.profile.role !== 'HR') {
+    return res.status(403).json({ error: 'Forbidden: Only HR recruiters can access this endpoint.' });
+  }
+
+  const { fullName, email, department, designation, phone, skills } = req.body;
+
+  if (!fullName || !fullName.trim()) {
+    return res.status(400).json({ error: 'Full Name is required.' });
+  }
+  if (!email || !email.trim()) {
+    return res.status(400).json({ error: 'Email address is required.' });
+  }
+  if (!department || !department.trim()) {
+    return res.status(400).json({ error: 'Department is required.' });
+  }
+  if (!designation || !designation.trim()) {
+    return res.status(400).json({ error: 'Designation is required.' });
+  }
+
+  try {
+    const result = await onboardingService.createInterviewer(
+      { fullName, email, department, designation, phone, skills },
+      req.profile.id
+    );
+    return res.status(201).json(result);
+  } catch (err) {
+    console.error("Exception in POST /api/hr/interviewers:", err);
+    const status = (err.message.includes('exists') || err.message.includes('credentials')) ? 400 : 500;
+    return res.status(status).json({ error: err.message || 'Internal server error' });
+  }
+});
+
+// 2. GET /api/hr/interviewers - List all interviewers
+app.get('/api/hr/interviewers', requireAuth, requireActiveProfile, async (req, res) => {
+  if (req.profile.role !== 'HR') {
+    return res.status(403).json({ error: 'Forbidden: Only HR recruiters can access this endpoint.' });
+  }
+
+  try {
+    const { data: profiles, error: profilesError } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('role', 'INTERVIEWER')
+      .order('full_name', { ascending: true });
+
+    if (profilesError) {
+      console.error("Error fetching interviewer profiles:", profilesError);
+      return res.status(500).json({ error: 'Failed to fetch interviewers.' });
+    }
+
+    // Fetch active interview panel entries to count active interviews per interviewer
+    const { data: panelEntries, error: panelError } = await supabase
+      .from('interview_panel')
+      .select('interviewer_id, interviews!inner(status)');
+
+    const activeCounts = {};
+    if (panelEntries) {
+      panelEntries.forEach(entry => {
+        const intStatus = entry.interviews?.status;
+        if (intStatus === 'SCHEDULED' || intStatus === 'RESCHEDULED') {
+          activeCounts[entry.interviewer_id] = (activeCounts[entry.interviewer_id] || 0) + 1;
+        }
+      });
+    }
+
+    const interviewersList = profiles.map(profile => ({
+      ...profile,
+      activeInterviewsCount: activeCounts[profile.id] || 0
+    }));
+
+    return res.json({ success: true, interviewers: interviewersList });
+  } catch (err) {
+    console.error("Exception in GET /api/hr/interviewers:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// 3. GET /api/hr/interviewers/:id - Fetch single interviewer
+app.get('/api/hr/interviewers/:id', requireAuth, requireActiveProfile, async (req, res) => {
+  if (req.profile.role !== 'HR') {
+    return res.status(403).json({ error: 'Forbidden: Only HR recruiters can access this endpoint.' });
+  }
+
+  const { id } = req.params;
+
+  try {
+    const { data: profile, error: profileError } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', id)
+      .eq('role', 'INTERVIEWER')
+      .maybeSingle();
+
+    if (profileError || !profile) {
+      return res.status(404).json({ error: 'Interviewer profile not found.' });
+    }
+
+    // Fetch assigned interviews list
+    const { data: panels, error: panelError } = await supabase
+      .from('interview_panel')
+      .select(`
+        id,
+        interviews!inner(
+          id,
+          status,
+          scheduled_date,
+          interview_type,
+          mode,
+          meeting_link,
+          candidates!inner(first_name, last_name),
+          jobs!inner(job_title)
+        )
+      `)
+      .eq('interviewer_id', id);
+
+    const interviews = (panels || []).map(p => p.interviews).filter(Boolean);
+
+    return res.json({ success: true, interviewer: profile, interviews });
+  } catch (err) {
+    console.error("Exception in GET /api/hr/interviewers/:id:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// 4. PUT /api/hr/interviewers/:id - Edit Interviewer
+app.put('/api/hr/interviewers/:id', requireAuth, requireActiveProfile, async (req, res) => {
+  if (req.profile.role !== 'HR') {
+    return res.status(403).json({ error: 'Forbidden: Only HR recruiters can access this endpoint.' });
+  }
+
+  const { id } = req.params;
+  const { fullName, department, designation, phone, skills } = req.body;
+
+  if (!fullName || !fullName.trim()) {
+    return res.status(400).json({ error: 'Full name is required.' });
+  }
+  if (!department || !department.trim()) {
+    return res.status(400).json({ error: 'Department is required.' });
+  }
+  if (!designation || !designation.trim()) {
+    return res.status(400).json({ error: 'Designation is required.' });
+  }
+
+  try {
+    const { data: profile, error: updateError } = await supabase
+      .from('profiles')
+      .update({
+        full_name: fullName.trim(),
+        department: department.trim(),
+        designation: designation.trim(),
+        phone: phone ? phone.trim() : null,
+        skills: skills ? skills.trim() : null,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', id)
+      .eq('role', 'INTERVIEWER')
+      .select()
+      .maybeSingle();
+
+    if (updateError || !profile) {
+      console.error("Error updating interviewer:", updateError);
+      return res.status(500).json({ error: 'Failed to update interviewer profile.' });
+    }
+
+    // Log System Audit Entry
+    await logSystemAudit(
+      req.profile.id,
+      'EDIT_INTERVIEWER',
+      'INTERVIEWER',
+      id,
+      `Interviewer ${fullName} profile updated.`
+    );
+
+    return res.json({ success: true, interviewer: profile });
+  } catch (err) {
+    console.error("Exception in PUT /api/hr/interviewers/:id:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// 5. POST /api/hr/interviewers/:id/toggle-status - Enable/Disable Interviewer
+app.post('/api/hr/interviewers/:id/toggle-status', requireAuth, requireActiveProfile, async (req, res) => {
+  if (req.profile.role !== 'HR') {
+    return res.status(403).json({ error: 'Forbidden: Only HR recruiters can access this endpoint.' });
+  }
+
+  const { id } = req.params;
+
+  try {
+    const { data: profile, error: fetchError } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', id)
+      .eq('role', 'INTERVIEWER')
+      .maybeSingle();
+
+    if (fetchError || !profile) {
+      return res.status(404).json({ error: 'Interviewer profile not found.' });
+    }
+
+    const currentStatus = profile.is_active;
+    const targetStatus = !currentStatus;
+
+    // Business Rule: Cannot disable interviewer if they have upcoming scheduled/rescheduled interviews
+    if (!targetStatus) {
+      const { data: upcomingPanels, error: panelError } = await supabase
+        .from('interview_panel')
+        .select(`
+          id,
+          interviews!inner(status)
+        `)
+        .eq('interviewer_id', id);
+
+      if (upcomingPanels) {
+        const hasUpcoming = upcomingPanels.some(p => p.interviews?.status === 'SCHEDULED' || p.interviews?.status === 'RESCHEDULED');
+        if (hasUpcoming) {
+          return res.status(409).json({ error: 'Cannot disable interviewer with upcoming scheduled interviews. Please reschedule or cancel those interviews first.' });
+        }
+      }
+    }
+
+    const { data: updatedProfile, error: updateError } = await supabase
+      .from('profiles')
+      .update({
+        is_active: targetStatus,
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', id)
+      .select()
+      .maybeSingle();
+
+    if (updateError || !updatedProfile) {
+      console.error("Error toggling status:", updateError);
+      return res.status(500).json({ error: 'Failed to toggle interviewer active status.' });
+    }
+
+    // Log System Audit Entry
+    await logSystemAudit(
+      req.profile.id,
+      targetStatus ? 'ENABLE_INTERVIEWER' : 'DISABLE_INTERVIEWER',
+      'INTERVIEWER',
+      id,
+      `Interviewer ${profile.full_name} status toggled. New Active status: ${targetStatus}.`
+    );
+
+    return res.json({ success: true, interviewer: updatedProfile });
+  } catch (err) {
+    console.error("Exception in POST /api/hr/interviewers/:id/toggle-status:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// 6. POST /api/hr/interviewers/:id/resend-invitation - Resend invitation
+app.post('/api/hr/interviewers/:id/resend-invitation', requireAuth, requireActiveProfile, async (req, res) => {
+  if (req.profile.role !== 'HR') {
+    return res.status(403).json({ error: 'Forbidden: Only HR recruiters can access this endpoint.' });
+  }
+
+  const { id } = req.params;
+
+  try {
+    const result = await onboardingService.resendInvitation(id, req.profile.id);
+    return res.json(result);
+  } catch (err) {
+    console.error("Exception in POST /api/hr/interviewers/:id/resend-invitation:", err);
+    return res.status(err.status || 500).json({ error: err.message || 'Internal server error' });
+  }
+});
+
+// 7. POST /api/hr/interviewers/:id/reset-password - Send password reset
+app.post('/api/hr/interviewers/:id/reset-password', requireAuth, requireActiveProfile, async (req, res) => {
+  if (req.profile.role !== 'HR') {
+    return res.status(403).json({ error: 'Forbidden: Only HR recruiters can access this endpoint.' });
+  }
+
+  const { id } = req.params;
+
+  try {
+    const { data: profile, error: fetchError } = await supabase
+      .from('profiles')
+      .select('*')
+      .eq('id', id)
+      .eq('role', 'INTERVIEWER')
+      .maybeSingle();
+
+    if (fetchError || !profile) {
+      return res.status(404).json({ error: 'Interviewer profile not found.' });
+    }
+
+    // Generate recovery link
+    let resetLink = null;
+    try {
+      const { data: linkData } = await supabase.auth.admin.generateLink({
+        type: 'recovery',
+        email: profile.email,
+        options: { redirectTo: `${process.env.FRONTEND_URL || 'http://localhost:5173'}/reset-password` }
+      });
+      if (linkData && linkData.properties && linkData.properties.action_link) {
+        resetLink = linkData.properties.action_link;
+      }
+    } catch (err) {
+      console.log("generateLink recovery error, falling back to resetPasswordForEmail...");
+    }
+
+    if (!resetLink) {
+      await supabase.auth.admin.resetPasswordForEmail(profile.email, {
+        redirectTo: `${process.env.FRONTEND_URL || 'http://localhost:5173'}/reset-password`
+      });
+    }
+
+    // Send email via Resend
+    await emailService.sendInterviewerResetEmail({
+      fullName: profile.full_name,
+      toEmail: profile.email,
+      resetLink
+    });
+
+    // Log System Audit Entry
+    await logSystemAudit(
+      req.profile.id,
+      'RESET_PASSWORD',
+      'INTERVIEWER',
+      id,
+      `Interviewer ${profile.full_name} password reset link generated and email sent.`
+    );
+
+    return res.json({ success: true, message: 'Password reset link sent successfully.' });
+  } catch (err) {
+    console.error("Exception in POST /api/hr/interviewers/:id/reset-password:", err);
+    return res.status(500).json({ error: 'Internal server error' });
+  }
+});
+
+// 8. POST /api/interviewer/change-password - Password setup/change
+app.post('/api/interviewer/change-password', requireAuth, requireActiveProfile, async (req, res) => {
+  if (req.profile.role !== 'INTERVIEWER') {
+    return res.status(403).json({ error: 'Forbidden: Only interviewers can access this endpoint.' });
+  }
+
+  const { newPassword } = req.body;
+
+  if (!newPassword || newPassword.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters long.' });
+  }
+
+  try {
+    // Reset password via Supabase Auth
+    const { error: authError } = await supabase.auth.admin.updateUserById(req.user.id, {
+      password: newPassword
+    });
+
+    if (authError) {
+      console.error("Error setting password in auth:", authError);
+      return res.status(400).json({ error: authError.message || 'Failed to update auth password.' });
+    }
+
+    // Update profile: set is_password_change_required = false, invitation_status = ACCEPTED
+    const { data: updatedProfile, error: profileError } = await supabase
+      .from('profiles')
+      .update({
+        is_password_change_required: false,
+        invitation_status: 'ACCEPTED',
+        updated_at: new Date().toISOString()
+      })
+      .eq('id', req.profile.id)
+      .select()
+      .maybeSingle();
+
+    if (profileError || !updatedProfile) {
+      console.error("Error updating profile setup fields:", profileError);
+      return res.status(500).json({ error: 'Failed to update interviewer profile status.' });
+    }
+
+    // Log System Audit Entry
+    await logSystemAudit(
+      req.profile.id,
+      'PASSWORD_SETUP_COMPLETED',
+      'INTERVIEWER',
+      req.profile.id,
+      `Interviewer completed first-login password configuration and account setup.`
+    );
+
+    return res.json({ success: true, message: 'Password setup completed successfully.' });
+  } catch (err) {
+    console.error("Exception in POST /api/interviewer/change-password:", err);
     return res.status(500).json({ error: 'Internal server error' });
   }
 });

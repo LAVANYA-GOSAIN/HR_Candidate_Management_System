@@ -10,17 +10,25 @@ import { CandidateProfile } from './components/CandidateProfile'
 import { CandidateDocuments } from './components/CandidateDocuments'
 import { CandidateStatusAudit } from './components/CandidateStatusAudit'
 import { CandidateRegisterPage } from './components/CandidateRegisterPage'
+import { InterviewerRegisterInfo } from './components/InterviewerRegisterInfo'
 import { ForgotPasswordPage } from './components/ForgotPasswordPage'
 import { ResetPasswordPage } from './components/ResetPasswordPage'
 import { Loader2 } from 'lucide-react'
 import { USER_ROLES } from './constants/status'
+import { useConfigStore } from './store/useConfigStore'
 import './App.css'
 
 function App() {
   const { user, role, loading, setAuth, clearAuth, setLoading } = useAuthStore()
+  const fetchConfig = useConfigStore((state) => state.fetchConfig)
+
+  useEffect(() => {
+    fetchConfig()
+  }, [fetchConfig])
 
   useEffect(() => {
     const THIRTY_MINUTES_MS = 30 * 60 * 1000
+
 
     // Check active session on mount — preserve valid sessions on reload (< 30 mins old)
     const initializeAuth = async () => {
@@ -33,11 +41,11 @@ function App() {
         if (session?.user && !isSessionExpired) {
           const { data: profile } = await supabase
             .from('profiles')
-            .select('id, role')
+            .select('id, role, is_password_change_required')
             .eq('auth_user_id', session.user.id)
             .maybeSingle()
 
-          setAuth(session.user, profile?.role || null, profile?.id || null)
+          setAuth(session.user, profile?.role || null, profile?.id || null, !!profile?.is_password_change_required)
         } else {
           // Expiry or no active session: sign out cleanly
           localStorage.removeItem('login_timestamp')
@@ -64,11 +72,11 @@ function App() {
           }
           const { data: profile } = await supabase
             .from('profiles')
-            .select('id, role')
+            .select('id, role, is_password_change_required')
             .eq('auth_user_id', session.user.id)
             .maybeSingle()
 
-          setAuth(session.user, profile?.role || null, profile?.id || null)
+          setAuth(session.user, profile?.role || null, profile?.id || null, !!profile?.is_password_change_required)
         } else {
           localStorage.removeItem('login_timestamp')
           clearAuth()
@@ -171,6 +179,10 @@ function App() {
         <Route
           path="/candidate/register"
           element={<CandidateRegisterPage />}
+        />
+        <Route
+          path="/interviewer/register"
+          element={<InterviewerRegisterInfo />}
         />
         <Route
           path="/forgot-password"

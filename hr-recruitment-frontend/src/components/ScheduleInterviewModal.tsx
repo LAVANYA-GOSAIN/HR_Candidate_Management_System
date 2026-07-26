@@ -6,6 +6,9 @@ interface InterviewerProfile {
   id: string
   full_name: string
   email: string
+  designation?: string
+  department?: string
+  skills?: string
 }
 
 interface ScheduleInterviewModalProps {
@@ -80,12 +83,15 @@ export function ScheduleInterviewModal({
       const token = sessionData.session?.access_token
       if (!token) return
 
-      const response = await fetch('http://localhost:5001/api/hr/interviewers', {
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
+      const response = await fetch(`${backendUrl}/api/hr/interviewers`, {
         headers: { Authorization: `Bearer ${token}` }
       })
       const data = await response.json()
       if (data.success && data.interviewers) {
-        setAvailableInterviewers(data.interviewers)
+        // Filter out inactive interviewers
+        const activeInterviewers = data.interviewers.filter((i: any) => i.is_active)
+        setAvailableInterviewers(activeInterviewers)
       }
     } catch (err) {
       console.error('Failed to fetch interviewers list:', err)
@@ -134,9 +140,10 @@ export function ScheduleInterviewModal({
       }
 
       const isEdit = Boolean(existingInterview?.interview?.id)
+      const backendUrl = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5050'
       const url = isEdit 
-        ? `http://localhost:5001/api/hr/interviews/${existingInterview.interview.id}`
-        : 'http://localhost:5001/api/hr/interviews'
+        ? `${backendUrl}/api/hr/interviews/${existingInterview.interview.id}`
+        : `${backendUrl}/api/hr/interviews`
 
       const method = isEdit ? 'PUT' : 'POST'
 
@@ -179,6 +186,32 @@ export function ScheduleInterviewModal({
     }
   }
 
+  const getFormattedSummaryDate = (dateStr: string) => {
+    if (!dateStr) return null;
+    try {
+      const d = new Date(dateStr);
+      if (isNaN(d.getTime())) return null;
+      
+      const weekday = d.toLocaleDateString('en-US', { weekday: 'long' });
+      const day = d.getDate();
+      const month = d.toLocaleDateString('en-US', { month: 'short' });
+      const year = d.getFullYear();
+      
+      let hours = d.getHours();
+      const minutes = d.getMinutes().toString().padStart(2, '0');
+      const ampm = hours >= 12 ? 'PM' : 'AM';
+      hours = hours % 12;
+      hours = hours ? hours : 12;
+      
+      return {
+        dateLine: `${weekday}, ${day} ${month} ${year}`,
+        timeLine: `${hours}:${minutes} ${ampm}`
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
   return (
     <div style={modalStyles.overlay}>
       <div style={modalStyles.container}>
@@ -189,7 +222,7 @@ export function ScheduleInterviewModal({
             </h2>
             {targetCandidate && (
               <p style={modalStyles.subtitle}>
-                Candidate: <strong>{targetCandidate.full_name}</strong> ({targetCandidate.email})
+                Candidate: <strong>{targetCandidate.first_name ? `${targetCandidate.first_name} ${targetCandidate.last_name || ''}`.trim() : (targetCandidate.full_name || '')}</strong> ({targetCandidate.email})
               </p>
             )}
           </div>
@@ -273,9 +306,9 @@ export function ScheduleInterviewModal({
                 <Video size={14} style={{ display: 'inline', marginRight: '4px' }} />
                 Meeting Link (Zoom / Google Meet)
               </label>
-              <input
+               <input
                 type="url"
-                placeholder="https://meet.google.com/abc-defg-hij"
+                placeholder="Paste Google Meet / Zoom link"
                 value={meetingLink}
                 onChange={(e) => setMeetingLink(e.target.value)}
                 style={modalStyles.input}
@@ -300,8 +333,12 @@ export function ScheduleInterviewModal({
           <div>
             <label style={modalStyles.label}>
               <Users size={14} style={{ display: 'inline', marginRight: '4px' }} />
-              Select Panel Interviewer(s) (At least one required)
+              Panel Interviewers *
             </label>
+            <p style={{ fontSize: '0.78rem', color: '#64748b', margin: '-0.3rem 0 0.5rem 0', fontWeight: 500 }}>
+              Select at least one interviewer.
+            </p>
+
             <div style={modalStyles.interviewerList}>
               {availableInterviewers.length === 0 ? (
                 <p style={{ margin: 0, color: '#64748b', fontSize: '0.85rem', padding: '0.5rem' }}>
@@ -313,18 +350,33 @@ export function ScheduleInterviewModal({
                   return (
                     <label key={inv.id} style={{
                       ...modalStyles.interviewerItem,
-                      borderColor: isChecked ? '#3b82f6' : '#e2e8f0',
-                      backgroundColor: isChecked ? 'rgba(59, 130, 246, 0.05)' : '#ffffff'
+                      borderColor: isChecked ? '#4F5BD5' : '#e2e8f0',
+                      backgroundColor: isChecked ? 'rgba(79, 91, 213, 0.03)' : '#ffffff',
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      padding: '12px',
+                      borderRadius: '8px',
+                      border: '1px solid',
+                      cursor: 'pointer',
+                      transition: 'all 0.2s',
+                      marginBottom: '8px'
                     }}>
                       <input
                         type="checkbox"
                         checked={isChecked}
                         onChange={() => toggleInterviewer(inv.id)}
-                        style={{ marginRight: '8px' }}
+                        style={{ marginTop: '3px', marginRight: '10px' }}
                       />
-                      <div>
-                        <div style={{ fontWeight: 600, fontSize: '0.88rem' }}>{inv.full_name || inv.email}</div>
-                        <div style={{ fontSize: '0.75rem', color: '#64748b' }}>{inv.email}</div>
+                      <div style={{ flex: 1 }}>
+                        <div style={{ fontWeight: 600, fontSize: '0.88rem', color: '#0f172a' }}>{inv.full_name || inv.email}</div>
+                        <div style={{ fontSize: '0.75rem', color: '#64748b', marginTop: '2px' }}>
+                          {inv.designation || 'Interviewer'}{inv.department ? ` • ${inv.department}` : ''}
+                        </div>
+                        {inv.skills && (
+                          <div style={{ fontSize: '0.75rem', color: '#4F5BD5', fontWeight: 500, marginTop: '4px' }}>
+                            {inv.skills.split(',').map((s: string) => s.trim()).join(' • ')}
+                          </div>
+                        )}
                       </div>
                     </label>
                   )
@@ -342,10 +394,71 @@ export function ScheduleInterviewModal({
               placeholder="Focus areas: System design experience, leadership skills..."
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
-              rows={3}
+              rows={5}
               style={modalStyles.textarea}
             />
           </div>
+
+          {/* Live Interview Summary */}
+          {scheduledDate && selectedInterviewerIds.length > 0 && (
+            <div style={{
+              backgroundColor: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '10px',
+              padding: '1rem',
+              marginTop: '0.5rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.5rem'
+            }}>
+              <h4 style={{ fontSize: '0.85rem', fontWeight: 700, color: '#475569', margin: 0, textTransform: 'uppercase', letterSpacing: '0.05em' }}>
+                Interview Summary
+              </h4>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0.75rem', fontSize: '0.825rem', marginTop: '0.25rem' }}>
+                <div>
+                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem', fontWeight: 500 }}>Type & Mode</span>
+                  <strong style={{ color: '#0f172a' }}>
+                    {interviewType === 'TECHNICAL' ? 'Technical Round' : 
+                     interviewType === 'HR_CULTURE' ? 'HR / Culture Fit' : 
+                     interviewType === 'SYSTEM_DESIGN' ? 'System Design' : 
+                     interviewType === 'MANAGERIAL' ? 'Managerial Round' : interviewType} 
+                    {` (${mode === 'ONLINE' ? 'Online' : 'In-Person'})`}
+                  </strong>
+                </div>
+                <div>
+                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem', fontWeight: 500 }}>Duration</span>
+                  <strong style={{ color: '#0f172a' }}>{durationMinutes} Minutes</strong>
+                </div>
+                <div>
+                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem', fontWeight: 500 }}>Date</span>
+                  <strong style={{ color: '#0f172a', display: 'block', lineHeight: '1.25' }}>
+                    {(() => {
+                      const res = getFormattedSummaryDate(scheduledDate);
+                      return res ? res.dateLine : '';
+                    })()}
+                  </strong>
+                </div>
+                <div>
+                  <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem', fontWeight: 500 }}>Time</span>
+                  <strong style={{ color: '#0f172a', display: 'block', lineHeight: '1.25' }}>
+                    {(() => {
+                      const res = getFormattedSummaryDate(scheduledDate);
+                      return res ? res.timeLine : '';
+                    })()}
+                  </strong>
+                </div>
+              </div>
+              <div style={{ fontSize: '0.825rem', borderTop: '1px dashed #e2e8f0', paddingTop: '0.5rem', marginTop: '0.25rem' }}>
+                <span style={{ color: '#64748b', display: 'block', fontSize: '0.75rem', fontWeight: 500 }}>Interviewer(s)</span>
+                <strong style={{ color: '#0f172a' }}>
+                  {availableInterviewers
+                    .filter(inv => selectedInterviewerIds.includes(inv.id))
+                    .map(inv => inv.full_name)
+                    .join(', ')}
+                </strong>
+              </div>
+            </div>
+          )}
 
           <div style={modalStyles.footer}>
             <button
@@ -361,7 +474,7 @@ export function ScheduleInterviewModal({
               style={modalStyles.submitBtn}
               disabled={loading}
             >
-              {loading ? 'Saving...' : (existingInterview ? 'Save Changes' : 'Confirm Schedule')}
+              {loading ? 'Saving...' : (existingInterview ? 'Save Changes' : 'Schedule Interview')}
             </button>
           </div>
         </form>
