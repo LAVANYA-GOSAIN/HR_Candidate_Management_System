@@ -96,7 +96,8 @@ export function JobForm({ initialData, onSubmit, onCancel, loading, title, error
               <input
                 type="text"
                 placeholder="e.g. JOB-2026-001"
-                style={styles.input}
+                style={{ ...styles.input, backgroundColor: '#f1f5f9', cursor: 'not-allowed' }}
+                readOnly={true}
                 {...register('job_code', { required: 'Job Code is required' })}
               />
               {errors.job_code && <span style={styles.errorText}>{errors.job_code.message}</span>}

@@ -69,7 +69,8 @@ export function LoginPage() {
       const userRole = profile.role.toUpperCase()
 
       // 3. Set Zustand state immediately
-      setAuth(data.user, profile.role, profile.id)
+      const isPwdChangeRequired = !!profile.is_password_change_required
+      setAuth(data.user, profile.role, profile.id, isPwdChangeRequired)
       setSuccessMessage('Login successful! Redirecting...')
 
       // 4. Redirect automatically based on user's database role
@@ -188,13 +189,6 @@ export function LoginPage() {
             <p style={styles.rightSubtext}>
               Access your centralized workspace to oversee open job positions, manage candidate listings, trigger smart credential verifications, and evaluate scheduled interviews.
             </p>
-            <button
-              type="button"
-              onClick={() => navigate('/signup')}
-              style={styles.signUpBtn}
-            >
-              SIGN UP (HR ONLY)
-            </button>
           </div>
         </section>
       </div>

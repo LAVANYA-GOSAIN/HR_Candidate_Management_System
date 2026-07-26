@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { Eye, EyeOff, Loader2, ShieldCheck, CheckCircle2, AlertTriangle } from 'lucide-react'
+import { supabase } from '../lib/supabase'
+import { useAuthStore } from '../store/useAuthStore'
 
 interface RegisterFormValues {
   password: string
@@ -37,6 +39,14 @@ export function CandidateRegisterPage() {
   // Verify invitation token on mount
   useEffect(() => {
     const verifyInvitation = async () => {
+      // Clear any existing active session to prevent session pollution (e.g. logged in HR recruiter)
+      try {
+        await supabase.auth.signOut()
+        useAuthStore.getState().clearAuth()
+      } catch (err) {
+        console.error('Error clearing active session:', err)
+      }
+
       if (!token) {
         setErrorMessage('Invalid invitation link. No token was provided.')
         setVerifying(false)

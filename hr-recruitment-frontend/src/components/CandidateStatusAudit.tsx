@@ -85,13 +85,18 @@ const TIMELINE_STEPS = [
   },
   {
     id: 'interview',
-    title: 'Interview Scheduling',
-    description: 'Onboarding interviews with hiring managers and interview panels.'
+    title: 'Interview Scheduled',
+    description: 'Onboarding interview scheduled with hiring manager & evaluation panel.'
   },
   {
-    id: 'offer',
-    title: 'Offer & Onboarding',
-    description: 'Onboarding offer release, acceptance, and initial workspace setup.'
+    id: 'interview_completed',
+    title: 'Interview Completed',
+    description: 'Evaluation feedback submitted by panel interviewers.'
+  },
+  {
+    id: 'hr_review',
+    title: 'Under HR Review',
+    description: 'HR decision pending for offer management & hiring phase.'
   }
 ]
 
@@ -102,6 +107,7 @@ export function CandidateStatusAudit() {
   const [loading, setLoading] = useState(true)
   const [candidate, setCandidate] = useState<CandidateRecord | null>(null)
   const [docs, setDocs] = useState<DocumentRecord[]>([])
+  const [auditLogs, setAuditLogs] = useState<any[]>([])
   const [fetchError, setFetchError] = useState<string | null>(null)
 
 
@@ -139,6 +145,16 @@ export function CandidateStatusAudit() {
 
         if (docsRes.ok && docsData.success) {
           setDocs(docsData.documents || [])
+        }
+        // 3. Fetch Status Audit History
+        if (profileData?.id) {
+          const auditRes = await fetch(`${backendUrl}/api/candidate/${profileData.id}/status-audit`, {
+            headers: { 'Authorization': `Bearer ${token}` }
+          })
+          const auditData = await auditRes.json()
+          if (auditRes.ok && auditData.success) {
+            setAuditLogs(auditData.audit || [])
+          }
         }
       } catch (err: any) {
         console.error('Error fetching status audit:', err)
@@ -225,37 +241,44 @@ export function CandidateStatusAudit() {
     }
   }
 
-  // 4. Recruiter Review — unlocks only when both verifications are in a terminal state
+  // 4. Recruiter Review — unlocks when candidate is approved or in review
   const passportDone = stepStatuses.passport_verify === 'completed' || stepStatuses.passport_verify === 'failed'
   const panDone = stepStatuses.pan_verify === 'completed' || stepStatuses.pan_verify === 'failed'
   if (passportDone && panDone) {
-    if (candidate.status === 'DRAFT') {
+    if (['APPROVED_FOR_INTERVIEW', 'INTERVIEW_SCHEDULED', 'INTERVIEW_COMPLETED'].includes(candidate.status)) {
+      stepStatuses.review = 'completed'
+    } else if (candidate.status === 'AI_VERIFIED' || candidate.status === 'UNDER_REVIEW') {
       stepStatuses.review = 'in-progress'
     } else {
-      stepStatuses.review = 'completed'
+      stepStatuses.review = 'pending'
     }
   }
 
-  // 5. Interview Scheduling
-  if (stepStatuses.review === 'completed') {
-    if (candidate.status === 'INTERVIEWED' || candidate.status === 'HIRED') {
-      stepStatuses.interview = 'completed'
-    } else {
-      stepStatuses.interview = 'in-progress'
-    }
+  // 5. Interview Scheduled
+  if (['INTERVIEW_SCHEDULED', 'INTERVIEW_COMPLETED'].includes(candidate.status)) {
+    stepStatuses.interview = 'completed'
+  } else if (candidate.status === 'APPROVED_FOR_INTERVIEW') {
+    stepStatuses.interview = 'in-progress'
+  } else {
+    stepStatuses.interview = 'pending'
   }
 
-  // 6. Offer & Onboarding
-  if (stepStatuses.interview === 'completed') {
-    if (candidate.offer_accepted || candidate.status === 'HIRED') {
-      stepStatuses.offer = 'completed'
-    } else {
-      stepStatuses.offer = 'in-progress'
-    }
+  // 6. Interview Completed
+  if (candidate.status === 'INTERVIEW_COMPLETED') {
+    stepStatuses.interview_completed = 'completed'
+  } else {
+    stepStatuses.interview_completed = 'pending'
   }
 
-  // Cascade Rule: Blocks after first non-terminal state (but passport_verify and pan_verify are independent)
-  const stepIds = ['personal', 'documents', 'passport_verify', 'pan_verify', 'review', 'interview', 'offer']
+  // 7. Under HR Review (Pending placeholder for next Offer Management milestone)
+  if (candidate.status === 'INTERVIEW_COMPLETED') {
+    stepStatuses.hr_review = 'in-progress'
+  } else {
+    stepStatuses.hr_review = 'pending'
+  }
+
+  // Cascade Rule: Blocks after first non-terminal state
+  const stepIds = ['personal', 'documents', 'passport_verify', 'pan_verify', 'review', 'interview', 'interview_completed', 'hr_review']
   let blockRemaining = false
   for (const stepId of stepIds) {
     if (stepId === 'passport_verify' || stepId === 'pan_verify') continue  // Skip: independent milestones
@@ -273,8 +296,9 @@ export function CandidateStatusAudit() {
     passport_verify: candidate.lastVerificationTime,
     pan_verify: candidate.panVerificationTime,
     review: candidate.status !== 'DRAFT' ? candidate.updated_at : undefined,
-    interview: (candidate.status === 'INTERVIEWED' || candidate.status === 'HIRED') ? candidate.updated_at : undefined,
-    offer: (candidate.offer_accepted || candidate.status === 'HIRED') ? candidate.updated_at : undefined
+    interview: (candidate.status === 'INTERVIEW_SCHEDULED' || candidate.status === 'INTERVIEW_COMPLETED') ? candidate.updated_at : undefined,
+    interview_completed: candidate.status === 'INTERVIEW_COMPLETED' ? candidate.updated_at : undefined,
+    hr_review: undefined
   }
 
   const candidateName = `${candidate.first_name} ${candidate.last_name}`
@@ -538,6 +562,28 @@ export function CandidateStatusAudit() {
                     faceMatched: candidate.panFaceMatched ?? false
                   }}
                 />
+              )}
+
+              {/* Status Audit Log Stream */}
+              {auditLogs.length > 0 && (
+                <div style={{ marginTop: '24px', backgroundColor: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '12px', padding: '16px' }}>
+                  <h4 style={{ margin: '0 0 12px 0', fontSize: '1rem', fontWeight: 600, color: '#1e293b' }}>
+                    Activity Audit Log Stream
+                  </h4>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                    {auditLogs.map((log) => (
+                      <div key={log.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', backgroundColor: '#f8fafc', borderRadius: '8px', border: '1px solid #f1f5f9', fontSize: '0.82rem' }}>
+                        <div>
+                          <strong style={{ color: '#4f5bd5' }}>{log.action_type}</strong>
+                          {log.remarks && <span style={{ color: '#475569', marginLeft: '8px' }}>— {log.remarks}</span>}
+                        </div>
+                        <div style={{ color: '#94a3b8', fontSize: '0.75rem' }}>
+                          {new Date(log.created_at).toLocaleString()}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               )}
             </div>
           </div>

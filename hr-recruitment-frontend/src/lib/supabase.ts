@@ -8,7 +8,8 @@ export const supabase = createClient(
   supabaseAnonKey,
   {
     auth: {
-      persistSession: true
+      persistSession: true,
+      autoRefreshToken: true
     }
   }
 )
